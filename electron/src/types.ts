@@ -1,7 +1,10 @@
-export type ProjectFilePreview = { path: string; markdown: boolean; text: string; truncated: boolean };
+export type ProjectFilePreview = { path: string } & (
+  { image: string } | { markdown: boolean; text: string; truncated: boolean }
+);
 
 export interface Session {
   guardianReview?: boolean;
+  closedAt?: number;
   terminalId?: string;
   provider: string;
   sessionID: string;
@@ -87,7 +90,7 @@ export interface SessionAlert {
   inboxId?: string;
 }
 export type InboxQuestion = { text: string; choices: string[] };
-export type PreviewTurn = { instruction?: string; screenshots?: number; instructionAt?: number; update?: string; answer?: string; truncated?: boolean };
+export type PreviewTurn = { replyAnchor?: HistoryAnchor; instruction?: string; screenshots?: number; instructionAt?: number; update?: string; answer?: string; truncated?: boolean };
 export type InboxPreview = PreviewTurn & { questions?: InboxQuestion[]; recentTurns?: PreviewTurn[]; context?: { startedAt?: number; compactions: number } };
 export interface InboxEntry extends SessionAlertTarget {
   id: string;
@@ -113,16 +116,20 @@ export interface BrowserPreviewState {
 export type AttachmentTarget = { id: string; title: string; busy: boolean; locked?: boolean; needsInput?: boolean; canResume?: boolean; browserTools?: boolean };
 export interface EditorChoice { id: string; name: string; application: string }
 export interface Editors { editors: EditorChoice[]; preferred: string }
-export type KeyboardBindings = { palette: string; terminal: string };
+export type KeyboardBindings = { palette: string; terminal: string; task: string };
 export type DashboardCommand = "dashboard" | "new-session" | "projects" | "recent" |
   "next-review" | "next-attention" | "return-session" | "open-browser";
-export type DashboardRequest = { command: DashboardCommand } | { command: "open-project"; folder: string } | { command: "open-session"; session: string; notification?: boolean };
-export type AppCommand = DashboardCommand | "command-palette" | "quick-terminal" | "keyboard-shortcuts" | "mcp-settings" | "project-notes" | "terminal-appearance";
+export type DashboardRequest = { command: DashboardCommand } | { command: "open-project"; folder: string } | { command: "open-session"; session: string; notification?: boolean; anchor?: HistoryAnchor; fromCalendar?: boolean };
+export type CalendarActivity = Pick<Session, "provider" | "sessionID" | "cwd" | "title"> & { at: number; anchor: HistoryAnchor };
+export type CalendarActivityResult = { days: CalendarActivity[][]; indexing: boolean; incomplete: boolean };
+export type AppCommand = DashboardCommand | "command-palette" | "quick-terminal" | "keyboard-shortcuts" | "mcp-settings" | "project-notes" | "terminal-appearance" | "tasks" | "new-task" | "calendar" | "today";
 
 export type AppEvent =
   | { event: "github-mcp-settings" }
   | { event: "keep-awake"; active: boolean }
   | { event: "dashboard-command"; command: AppCommand }
+  | { event: "open-task"; id: string }
+  | { event: "task-reminder-delivered"; id: string; at: number; title: string; fallback: boolean }
   | { event: "app-accent"; accent: string }
   | { event: "app-theme"; theme: "system" | "light" | "dark" }
   | { event: "update-download"; download: UpdateDownload | null }
@@ -207,7 +214,7 @@ export interface API {
   suggestQuickReplies(provider: string, sessionID: string, terminalId: string, instruction: string, answer: string):
     Promise<{ label: string; draft: string }[]>;
   liveSessionPreview(provider: string, id: string, terminalId: string): Promise<InboxPreview>;
-  liveSessionFollowUp(provider: string, id: string, terminalId: string, message: string, screenshots?: ArrayBuffer[], queued?: boolean, suggestNextSteps?: boolean): Promise<void | "waiting">;
+  liveSessionFollowUp(provider: string, id: string, terminalId: string, message: string, screenshots?: ArrayBuffer[], queued?: boolean, suggestNextSteps?: boolean, steer?: boolean): Promise<void | "waiting">;
   screenshotDraft(id: string): Promise<Uint8Array<ArrayBuffer>>;
   copyInboxReply(id: string, text: string): Promise<void>;
   inboxPreview(id: string): Promise<InboxPreview>;
@@ -282,6 +289,9 @@ export interface API {
     revision?: string,
     compareRef?: string,
   ): Promise<string>;
+  calendarActivity(boundaries: number[]): Promise<CalendarActivityResult>;
+  exportTaskCalendar(task: { id: string; title: string; at: number }): Promise<boolean>;
+  syncTaskReminders(rows: { id: string; title: string; at: number; delivered: boolean }[]): Promise<void>;
   keyboardShortcuts(): Promise<KeyboardBindings>;
   saveKeyboardShortcuts(value: KeyboardBindings): Promise<KeyboardBindings>;
   recordKeyboardShortcuts(recording: boolean): Promise<void>;

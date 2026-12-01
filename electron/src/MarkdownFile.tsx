@@ -1,5 +1,6 @@
 import { useState } from "react";
 import Markdown from "react-markdown";
+import extensions from "../main/preview-file-types.json";
 import remarkGfm from "remark-gfm";
 
 const plugins = [remarkGfm];
@@ -21,12 +22,26 @@ export default function MarkdownFile({ text, reply = false, linksAsLabels = fals
     citations.set(href, file);
     return `[${label}](${href})`;
   }) : text;
+  function localFile(href?: string) {
+    if (!href || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(href) && !/^[a-z]:[\\/]/i.test(href)) return;
+    let file: string;
+    try { file = decodeURIComponent(href); } catch { return; }
+    if (/[\x00-\x1f\x7f]/.test(file)) return;
+    file = file.replace(/(?:#L\d+(?:-L\d+)?|:\d+(?::\d+)?)$/i, "");
+    if (extensions.includes(file.split(".").at(-1)?.toLowerCase() ?? "")) return file;
+  }
   return <div className={reply ? "dashboard-markdown-file dashboard-markdown-reply" : "dashboard-markdown-file"}>
     <Markdown skipHtml remarkPlugins={plugins} components={{
       table: ({ children }) => <div className="dashboard-markdown-table"><table>{children}</table></div>,
-      img: ({ alt }) => alt ? <span>{alt}</span> : null,
+      img: ({ alt, src }) => {
+        const file = localFile(src);
+        return file && onFileReference
+          ? <button type="button" className="dashboard-file-citation" title={file}
+              onClick={() => onFileReference(file)}>{alt || "View image"}</button>
+          : alt ? <span>{alt}</span> : null;
+      },
       a: ({ href, children, id, title, "aria-label": label }) => {
-        const file = href && citations.get(href);
+        const file = (href && citations.get(href)) || localFile(href);
         if (file && onFileReference) return <button type="button" className="dashboard-file-citation" title={file}
           onClick={() => onFileReference(file)}>{children}</button>;
         if (linksAsLabels && !href?.startsWith("#")) return <span>{children}</span>;

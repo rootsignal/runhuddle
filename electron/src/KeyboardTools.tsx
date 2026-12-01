@@ -3,7 +3,7 @@ import { AgentIcon, Icon } from "./Icons";
 import { TerminalPane } from "./Terminal";
 import type { AppCommand, DashboardRequest, KeyboardBindings, Session, TerminalInfo } from "./types";
 
-export const defaultBindings: KeyboardBindings = { palette: "CmdOrCtrl+P", terminal: "CmdOrCtrl+T" };
+export const defaultBindings: KeyboardBindings = { palette: "CmdOrCtrl+P", terminal: "CmdOrCtrl+T", task: "CmdOrCtrl+Shift+Y" };
 const isMac = /Mac/i.test(navigator.platform);
 export const bindingText = (binding: string) => isMac
   ? binding.replace("CmdOrCtrl+", "⌘").replace("Ctrl+", "⌃").replace("Alt+", "⌥").replace("Shift+", "⇧")
@@ -20,7 +20,7 @@ export function bindingForEvent(event: Pick<KeyboardEvent, "code" | "key" | "met
     event.altKey ? "Alt" : "", event.shiftKey ? "Shift" : "", key].filter(Boolean).join("+");
 }
 
-function Overlay({ label, className, children, onClose }: {
+export function Overlay({ label, className, children, onClose }: {
   label: string; className: string; children: ReactNode; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -28,6 +28,7 @@ function Overlay({ label, className, children, onClose }: {
     const node = dialog.current!;
     const previousFocus = document.activeElement;
     node.showModal();
+    node.querySelector<HTMLElement>("[data-overlay-focus]")?.focus();
     return () => {
       node.close();
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected)
@@ -66,6 +67,10 @@ export function CommandPalette({ bindings, projects, sessions, onChoose, onClose
     { id: "terminal", label: "Quick Terminal", shortcut: bindings.terminal, icon: "terminal", action: "quick-terminal" },
     { id: "browser", label: "Open Browser", icon: "browser", action: "open-browser" },
     { id: "projects", label: "Browse projects", icon: "folder", action: "projects" },
+    { id: "new-task", label: "New task", shortcut: bindings.task, icon: "plus", action: "new-task" },
+    { id: "today", label: "Open Today", icon: "sun", action: "today" },
+    { id: "calendar", label: "Open Calendar", icon: "calendar", action: "calendar" },
+    { id: "tasks", label: "Open Tasks", icon: "check", action: "tasks" },
     { id: "notes", label: "Project notes", icon: "notes", action: "project-notes" },
     { id: "terminal-appearance", label: "Terminal appearance", icon: "terminal", action: "terminal-appearance" },
     { id: "recent", label: "Recent sessions", icon: "history", action: "recent" },
@@ -168,7 +173,7 @@ export function KeyboardShortcutSettings({ bindings, onSave, onClose }: {
   }
   return <Overlay label="Keyboard Shortcuts" className="keyboard-shortcuts" onClose={onClose}>
     <header><h2>Keyboard Shortcuts</h2><button autoFocus aria-label="Close keyboard shortcuts" onClick={onClose}><Icon name="close" /></button></header>
-    {([["palette", "Command Palette"], ["terminal", "Quick Terminal"]] as const).map(([id, label]) => <div key={id} className="keyboard-shortcut-row">
+    {([["palette", "Command Palette"], ["terminal", "Quick Terminal"], ["task", "New task"]] as const).map(([id, label]) => <div key={id} className="keyboard-shortcut-row">
       <span>{label}</span><kbd className="shortcut-keycap">{bindingText(draft[id])}</kbd>
       {recording === id
         ? <input autoFocus readOnly aria-label={`Record shortcut for ${label}`} placeholder="Press a shortcut"

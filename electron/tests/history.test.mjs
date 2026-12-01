@@ -137,6 +137,13 @@ test("Codex preview recovers recent turns behind large tool output", async () =>
     assert.equal(preview.instruction, "Release the dashboard");
     assert.equal(preview.answer, "The release is live.");
     assert.deepEqual(preview.recentTurns.map((turn) => turn.instruction), ["Earlier instruction", "Release the dashboard"]);
+    fs.appendFileSync(transcript, "\n" + lines([
+      message("user", "Check again"),
+      message("assistant", "This is a newer reply."),
+    ]));
+    const original = await readHistoryAround({ provider: "Codex", sessionID: "11111111-1111-4111-8111-111111111111", cwd: home },
+      preview.replyAnchor);
+    assert.equal(original.messages.find((row) => row.match)?.text, "The release is live.");
   } finally {
     if (previousHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = previousHome;
@@ -303,10 +310,10 @@ test("the history index reopens, reads appends, and drops replaced or removed hi
     };
     const file = path.join(dir, "session-state", session.sessionID, "events.jsonl");
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const message = (content) =>
-      JSON.stringify({ type: "assistant.message", data: { content } }) + "\r\n";
+    const message = (content, timestamp = "2026-07-14T16:00:00Z") =>
+      JSON.stringify({ type: "assistant.message", timestamp, data: { content } }) + "\r\n";
     const first = message('Initial context 🐈 says "violet route".');
-    const second = message("Use the new handover.");
+    const second = message("Use the new handover.", "2026-07-15T16:00:00Z");
     fs.writeFileSync(file, first + second.slice(0, -5));
     const database = path.join(dir, "index", "history.sqlite");
     index = new HistoryIndex(database);
@@ -326,6 +333,11 @@ test("the history index reopens, reads appends, and drops replaced or removed hi
     const [row] = index.search([session], "handover").results;
     assert.equal(row.anchor.offset, Buffer.byteLength(first));
     assert.equal((await readHistoryAround(session, row.anchor)).matchMissing, false);
+    const boundaries = ["2026-07-14", "2026-07-15", "2026-07-16"].map((day) => Date.parse(day));
+    const days = index.calendar([session], boundaries);
+    assert.deepEqual(days.map((day) => day.length), [1, 1]);
+    assert.deepEqual(days[1][0].anchor, { ...row.anchor, textOffset: 0 });
+    assert.deepEqual(index.calendar([], boundaries), [[], []]);
     fs.appendFileSync(file, "\r\n" + message("Another update."));
     assert.equal(await index.sync(session), Buffer.byteLength(second + message("Another update.")));
     assert.equal(index.search([session], "handover").results.length, 1);

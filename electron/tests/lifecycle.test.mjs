@@ -341,6 +341,10 @@ test("removing an older terminal cannot release a resumed conversation", () => {
       assert.equal(row.terminalId, "resumed");
       assert.equal(row.state, "working");
       assert.equal(ledger.release(provider, id, "resumed"), true);
+      const reopened = new SessionLedger(dir).list().find((r) => r.provider === provider);
+      assert.equal(reopened.state, "saved");
+      assert.ok(reopened.closedAt > 0);
+      assert.ok(reopened.closedAt <= Date.now());
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

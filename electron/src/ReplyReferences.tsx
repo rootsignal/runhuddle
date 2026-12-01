@@ -95,7 +95,7 @@ export function ProjectFileDialog({ source, file, onClose }: {
   const displayPath = preview?.path ?? file;
   const filename = displayPath.split(/[\\/]/).at(-1) || displayPath;
   const directory = displayPath.slice(0, -filename.length).replace(/[\\/]$/, "");
-  const markdown = preview?.markdown ?? /\.(?:md|markdown)$/i.test(filename);
+  const markdown = (preview && "markdown" in preview ? preview.markdown : undefined) ?? /\.(?:md|markdown)$/i.test(filename);
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -127,7 +127,10 @@ export function ProjectFileDialog({ source, file, onClose }: {
           .catch((reason) => setRevealError(plainError(reason)));
       }}>{navigator.platform.startsWith("Mac") ? "Show in Finder" : "Show in folder"}</button>
       {revealError && <p role="alert">{revealError}</p>}
-    </div> : preview ? <>
+    </div> : preview && "image" in preview ? <article className="dashboard-file-reader" aria-label="Image preview">
+      <img style={{ display: "block", maxWidth: "100%", maxHeight: "65vh", margin: "auto", objectFit: "contain" }}
+        src={preview.image} alt={filename} onError={() => setError("This image could not be displayed.")} />
+    </article> : preview ? <>
       <article className="dashboard-file-reader" aria-label={preview.markdown ? "Markdown document" : "File contents"} tabIndex={0}>
         {preview.markdown ? <Suspense fallback={<p role="status">Formatting Markdown…</p>}>
           <MarkdownFile text={preview.text} />

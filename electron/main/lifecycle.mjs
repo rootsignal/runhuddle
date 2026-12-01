@@ -414,7 +414,7 @@ export class SessionLedger {
   release(provider, id, terminalId) {
     if (this.rows.get(provider + ":" + id)?.terminalId !== terminalId)
       return false;
-    this.update(provider, id, { terminalId: undefined, state: "saved" });
+    this.update(provider, id, { terminalId: undefined, state: "saved", closedAt: Date.now() });
     return true;
   }
   update(provider, id, patch) {

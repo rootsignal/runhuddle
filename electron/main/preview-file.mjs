@@ -3,6 +3,11 @@ import path from "node:path";
 import extensions from "./preview-file-types.json" with { type: "json" };
 
 const limit = 256 * 1024;
+const imageLimit = 8 * 1024 * 1024;
+const imageTypes = new Map([
+  ["png", "image/png"], ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"],
+  ["webp", "image/webp"], ["gif", "image/gif"],
+]);
 const supported = new Set(extensions);
 const extension = (file) => path.extname(file).slice(1).toLowerCase();
 
@@ -21,7 +26,7 @@ export async function resolveFileToReveal(cwd, reference) {
 export async function readProjectPreview(cwd, reference) {
   if (!path.isAbsolute(cwd) || typeof reference !== "string" || !reference.trim() || reference.length > 4096 ||
       /[\x00-\x1f\x7f]/.test(reference) || !supported.has(extension(reference)))
-    throw Error("Choose a supported text file in this session’s project.");
+    throw Error("Choose a supported file in this session’s project.");
   const root = await fs.realpath(cwd);
   const requested = path.resolve(cwd, reference);
   const inside = (directory, file) => {
@@ -36,12 +41,19 @@ export async function readProjectPreview(cwd, reference) {
   if (!stat.isFile()) throw Error("This reference is not a file.");
   const handle = await fs.open(file, "r");
   try {
-    const buffer = Buffer.alloc(limit + 1);
+    const imageType = imageTypes.get(extension(file));
+    const maxBytes = imageType ? imageLimit : limit;
+    if (imageType && stat.size > maxBytes) throw Error("Image previews are limited to 8 MB.");
+    const buffer = Buffer.alloc((imageType ? stat.size : maxBytes) + 1);
     let length = 0;
     while (length < buffer.length) {
       const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
       if (!bytesRead) break;
       length += bytesRead;
+    }
+    if (imageType) {
+      if (length > stat.size) throw Error("This image changed while opening. Try again.");
+      return { path: path.relative(root, file), image: `data:${imageType};base64,${buffer.subarray(0, length).toString("base64")}` };
     }
     if (buffer.subarray(0, length).includes(0)) throw Error("This file does not appear to contain text.");
     return {

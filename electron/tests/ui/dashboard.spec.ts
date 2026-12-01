@@ -1,5 +1,6 @@
 import { test, expect, _electron as electron, type Locator } from "@playwright/test";
 import fs from "node:fs";
+import { fingerprint } from "../../main/history.mjs";
 import { once } from "node:events";
 import net from "node:net";
 import { createServer } from "node:http";
@@ -428,6 +429,7 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rh-inbox-ui-"));
   const externalFile = dir + " filing instructions.txt";
   fs.writeFileSync(externalFile, "External fixture");
+  fs.writeFileSync(path.join(dir, "sample.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jNXYAAAAASUVORK5CYII=", "base64"));
   fs.writeFileSync(path.join(dir, "Release notes.md"), [
     "# Release checklist", "", "- Verify the mobile layout.", "- [x] Build passed.", "",
     "| Area | Status |", "| --- | --- |", "| Dashboard | Ready |", "",
@@ -462,7 +464,24 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     RUNHUDDLE_DATA: data,
     RUNHUDDLE_SCREENSHOT_DIRECTORY: dir,
     CLAUDE_CONFIG_DIR: path.join(dir, "claude"),
+    CODEX_HOME: path.join(dir, "codex"),
   };
+  const calendarDay = new Date();
+  calendarDay.setHours(9, 0, 0, 0);
+  const calendarTime = new Date(+calendarDay - calendarDay.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const originalReply = "Checkout inspected.\n\nNext step: Verify the checkout.";
+  const taskReplyLine = JSON.stringify({ type: "event_msg", payload: { type: "agent_message", message: originalReply } });
+  const taskReplyAnchor = { offset: 0, fingerprint: fingerprint(taskReplyLine), textOffset: 0 };
+  fs.mkdirSync(env.CODEX_HOME);
+  const codexTaskTranscript = path.join(env.CODEX_HOME, "task-reply.jsonl");
+  fs.writeFileSync(codexTaskTranscript, [taskReplyLine, JSON.stringify({
+    type: "event_msg", timestamp: calendarDay.toISOString(), payload: { type: "agent_message", message: "A newer reply." },
+  })].join("\n") + "\n");
+  const { DatabaseSync } = await import("node:sqlite");
+  const taskDB = new DatabaseSync(path.join(env.CODEX_HOME, "state_5.sqlite"));
+  taskDB.exec("CREATE TABLE threads (id TEXT, cwd TEXT, title TEXT, updated_at INTEGER, rollout_path TEXT, archived INTEGER, thread_source TEXT)");
+  taskDB.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, 0, NULL)").run(sessionID, dir, rows[1].title, 1, codexTaskTranscript);
+  taskDB.close();
   const transcriptFolder = path.join(env.CLAUDE_CONFIG_DIR, "projects", dir.replace(/[^a-zA-Z0-9]/g, "-"));
   fs.mkdirSync(transcriptFolder, { recursive: true });
   fs.writeFileSync(path.join(transcriptFolder, sessionID + ".jsonl"), [
@@ -698,6 +717,11 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     const live = dashboard().getByRole("region", { name: "Live sessions" });
     await expect(dashboard().getByRole("button", { name: "Next attention", exact: true })).toBeDisabled();
     await expect(dashboard().getByRole("button", { name: "Next review", exact: true })).toHaveAccessibleDescription("1 session is ready to review");
+    const todayButton = dashboard().getByRole("button", { name: "Today", exact: true });
+    const todayView = page.getByRole("dialog", { name: "Today", exact: true });
+    await todayButton.click();
+    await expect(todayView.getByRole("region", { name: "Ready to review" })).toContainText("Codex fixture");
+    await todayView.getByRole("button", { name: "Close Today" }).click();
     await expect(live.getByRole("button", { name: /Saved reviews/ })).toHaveCount(0);
     await expect(dashboard().getByRole("region", { name: "Needs attention" })).toHaveCount(0);
     await expect(live.getByRole("navigation", { name: "Live session list" })).toHaveCount(0);
@@ -712,6 +736,11 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await expect(dashboard().getByRole("button", { name: "Next review", exact: true })).toBeEnabled();
     await dashboard().getByRole("button", { name: "Next review", exact: true }).click();
     await expect(dashboard().getByRole("button", { name: "Next review", exact: true })).toBeDisabled();
+    await todayButton.click();
+    await expect(todayView.getByText("You’re caught up")).toBeVisible();
+    await expect(todayView.getByRole("region", { name: "Recently active" })).toContainText("Codex fixture");
+    await expect(todayView.getByRole("region", { name: "Ready to review" })).toHaveCount(0);
+    await todayView.getByRole("button", { name: "Close Today" }).click();
     await expect(live.getByRole("img", { name: "Idle", exact: true })).toBeVisible();
     await expect(live.locator(".dashboard-live-toolbar:visible")).toContainText("Codex fixture");
     await app.evaluate(({ Menu, BrowserWindow }) => {
@@ -723,6 +752,7 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await expect(liveGuide).toHaveAttribute("data-highlight", "dashboard-review");
     await liveGuide.getByRole("button", { name: "Next" }).click();
     await expect(liveGuide).toHaveAttribute("data-highlight", "dashboard-follow-up");
+    await expect(liveGuide.getByText(/Use Send now when available/)).toBeVisible();
     await liveGuide.getByRole("button", { name: "Done" }).click();
     const keyboardDraft = live.getByRole("textbox", { name: "Follow-up", exact: true });
     await keyboardDraft.fill("Check the mobile layout.");
@@ -734,7 +764,7 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await expect(live.getByText("Follow-up sent.")).toBeVisible();
     await expect(dashboard().getByRole("button", { name: "Next attention", exact: true })).toBeDisabled();
     await expect(resume.locator(".dashboard-resume-card").filter({ hasText: "Codex fixture" })).toHaveCount(0);
-    await app.evaluate(({ ipcMain, BrowserWindow, dialog, shell }, { terminal, externalFile }) => {
+    await app.evaluate(({ ipcMain, BrowserWindow, dialog, shell }, { terminal, externalFile, originalReply, taskReplyAnchor }) => {
       let url = "";
       const browserState = () => ({ url, title: "Preview link fixture", loading: false, ready: !!url,
         back: false, forward: false, agentSession: null, error: "" });
@@ -765,10 +795,10 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
         return { instruction: "Check the mobile layout.", update: "Ready for the next instruction.",
           context: { startedAt: Date.now() - 2 * 86400000, compactions: 2 },
           recentTurns: [
-            { instruction: "Inspect the checkout.", instructionAt: 1700000000000, answer: "Checkout inspected." },
+            { instruction: "Inspect the checkout.", instructionAt: 1700000000000, answer: originalReply, replyAnchor: taskReplyAnchor },
             { instruction: "Check the mobile layout.", answer: "Ready for the next instruction." },
           ],
-        answer: "Ready for the next instruction.\n\n- Mobile layout checked\n- Desktop layout is next\n\n| Area | Status |\n| --- | --- |\n| Mobile | Checked |\n\nSee [Release notes](<Release notes.md>) and the [release site](https://example.test/release).\n\nI updated the UX checklist. Next up is **Projects, history, and search**." +
+        answer: "Ready for the next instruction.\n\n- Mobile layout checked\n- Desktop layout is next\n\n| Area | Status |\n| --- | --- |\n| Mobile | Checked |\n\nSee [Release notes](<Release notes.md>) and the [release site](https://example.test/release).\n\n![Sample image](sample.png)\n\nI updated the UX checklist. Next up is **Projects, history, and search**." +
           `\n\n:codex-file-citation{path=${JSON.stringify(externalFile)} purpose="output"}` };
       });
       const queue = { ready: false, attempts: 0, sent: 0 };
@@ -777,7 +807,8 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
       ipcMain.handle("codex-prompt-ready", (_event, sessionID, terminalId, queued) =>
         queued === true && sessionID === terminal.sessionID && terminalId === terminal.id && queue.ready);
       ipcMain.removeHandler("live-session-follow-up");
-      ipcMain.handle("live-session-follow-up", (_event, provider, sessionID, terminalId, text, screenshots, queued, suggestNextSteps) => {
+      ipcMain.handle("live-session-follow-up", (_event, provider, sessionID, terminalId, text, screenshots, queued, suggestNextSteps, steer) => {
+        if (steer) throw Error("Codex’s terminal prompt changed or is busy. Your draft is ready to retry or queue.");
         if (suggestNextSteps !== true || queued !== (process.platform !== "win32") || provider !== "Codex" || sessionID !== terminal.sessionID || terminalId !== terminal.id ||
             text !== "Review the desktop layout next." || screenshots.length !== 2 ||
             screenshots.some((image: ArrayBuffer) => new Uint8Array(image)[0] !== 137)) throw Error("Wrong live follow-up destination or message");
@@ -785,7 +816,7 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
         queue.sent++;
 
       });
-    }, { terminal: liveTerminal, externalFile });
+    }, { terminal: liveTerminal, externalFile, originalReply, taskReplyAnchor });
     await expect(live.locator(".dashboard-briefing dd").filter({ hasText: "Ready for the next instruction." })).toBeVisible();
     const quickReplies = live.getByRole("group", { name: "Suggested follow-ups" });
     const quickDraft = live.getByRole("textbox", { name: "Follow-up", exact: true });
@@ -858,6 +889,127 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await expect(earlierTurn).toHaveAttribute("aria-current", "true");
     await expect(earlierTurn).not.toContainText("Checkout inspected.");
     await expect(live.locator(".dashboard-briefing")).toContainText("Checkout inspected.");
+    await expect(live.getByRole("button", { name: "Create task", exact: true })).toHaveCount(0);
+    await live.getByRole("button", { name: "Session actions", exact: true }).click();
+    await live.getByRole("button", { name: "Create task from reply…" }).click();
+    const fromReply = page.getByRole("dialog", { name: "New task", exact: true });
+    await expect(fromReply.getByRole("textbox", { name: "Subject" })).toHaveValue("Verify the checkout.");
+    await expect(fromReply.getByRole("textbox", { name: /Details/ })).toHaveValue(originalReply);
+    await fromReply.getByLabel(/Reminder date and time/).fill(calendarTime);
+    await fromReply.getByRole("button", { name: "Save task" }).click();
+    await todayButton.click();
+    const dueInToday = todayView.getByRole("region", { name: "Needs you" }).getByRole("button", { name: /Verify the checkout/ });
+    await dueInToday.click();
+    const todayTask = page.getByRole("dialog", { name: "Tasks", exact: true });
+    await expect(todayTask.getByRole("textbox", { name: "Subject" })).toHaveValue("Verify the checkout.");
+    await todayTask.getByRole("button", { name: "Close tasks" }).click();
+    await dashboard().getByRole("button", { name: "Calendar", exact: true }).click();
+    const calendar = page.getByRole("dialog", { name: "Calendar", exact: true });
+    const agenda = calendar.getByRole("region", { name: "Day agenda" });
+    await expect(agenda.getByRole("button", { name: /^(?!(?:Reschedule|Add to focus|Remove from focus|Focus list full)).*Verify the checkout/ })).toBeVisible();
+    await expect(calendar.getByRole("group", { name: "Days of the month" }).getByRole("button").first()).toBeVisible();
+    await expect(calendar.getByRole("button", { name: "Month", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await agenda.getByRole("button", { name: "Add to focus · Verify the checkout.", exact: true }).click();
+    await agenda.getByRole("button", { name: "Remove from focus · Verify the checkout.", exact: true }).click();
+    await expect(agenda.getByRole("button", { name: "Add to focus · Verify the checkout.", exact: true })).toBeEnabled();
+    const monthGrid = calendar.getByRole("group", { name: "Days of the month" });
+    for (const viewport of [{ width: 1024, height: 640 }, { width: 1728, height: 1000 }]) {
+      await page.setViewportSize(viewport);
+      await expect(agenda.getByRole("heading", { level: 3 })).toBeInViewport();
+      await expect(agenda.getByRole("button", { name: /^(?!(?:Reschedule|Add to focus|Remove from focus|Focus list full)).*Verify the checkout/ })).toBeInViewport();
+      const gridBounds = await monthGrid.boundingBox();
+      const agendaBounds = await agenda.boundingBox();
+      expect(agendaBounds!.x).toBeGreaterThan(gridBounds!.x + gridBounds!.width);
+      expect(agendaBounds!.y).toBeLessThan(gridBounds!.y + 10);
+    }
+    await page.setViewportSize({ width: 720, height: 730 });
+    expect((await agenda.boundingBox())!.y).toBeGreaterThan((await monthGrid.boundingBox())!.y);
+    await page.setViewportSize({ width: 1450, height: 950 });
+    await calendar.getByRole("button", { name: "Previous month" }).click();
+    await expect(agenda.getByText("No scheduled tasks.")).toBeVisible();
+    await calendar.getByRole("button", { name: "Today", exact: true }).click();
+    await calendar.getByRole("button", { name: "Week", exact: true }).click();
+    await expect(calendar.getByRole("group", { name: "Days of the week" }).getByRole("button")).toHaveCount(7);
+    await calendar.getByRole("button", { name: "Next week" }).click();
+    const futureDay = await agenda.getByRole("heading", { level: 3 }).innerText();
+    const futureReminder = new Date(calendarDay);
+    futureReminder.setDate(futureReminder.getDate() + 7);
+    const reminderValue = new Date(+futureReminder - futureReminder.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+    const addCalendarTask = agenda.getByRole("button", { name: "New task", exact: true });
+    await addCalendarTask.click();
+    const calendarComposer = page.getByRole("dialog", { name: "New task", exact: true });
+    await expect(calendarComposer.getByLabel(/Reminder date and time/)).toHaveValue(reminderValue);
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler("sync-task-reminders");
+      ipcMain.handle("sync-task-reminders", (_event, rows) => {
+        (globalThis as any).calendarReminders = rows;
+      });
+    });
+    const plannedReminder = () => app.evaluate(() => (globalThis as any).calendarReminders
+      ?.find((task: { title: string }) => task.title === "Plan next week")?.at ?? null);
+    await calendarComposer.getByRole("textbox", { name: "Subject" }).fill("Plan next week");
+    await calendarComposer.getByRole("button", { name: "Save task" }).click();
+    await expect(agenda.getByRole("heading", { level: 3 })).toHaveText(futureDay);
+    await expect(agenda.getByRole("button", { name: /^(?!(?:Reschedule|Add to focus|Remove from focus|Focus list full)).*Plan next week/ })).toBeVisible();
+    await expect(addCalendarTask).toBeFocused();
+    await agenda.getByRole("button", { name: "Reschedule Plan next week" }).click();
+    await agenda.getByRole("button", { name: "Tomorrow", exact: true }).click();
+    await expect(agenda.getByRole("button", { name: /^(?!(?:Reschedule|Add to focus|Remove from focus|Focus list full)).*Plan next week/ })).toHaveCount(0);
+    const tomorrowReminder = new Date(calendarDay);
+    tomorrowReminder.setDate(tomorrowReminder.getDate() + 1);
+    const tomorrowValue = new Date(+tomorrowReminder - tomorrowReminder.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+    const savedReminder = () => page.evaluate(() => JSON.parse(localStorage.getItem("runhuddleTasks") || "[]")
+      .find((task: { title: string }) => task.title === "Plan next week")?.remindAt);
+    await expect.poll(savedReminder).toBe(tomorrowValue);
+    await agenda.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect(agenda.getByRole("button", { name: /^(?!(?:Reschedule|Add to focus|Remove from focus|Focus list full)).*Plan next week/ })).toBeVisible();
+    await expect.poll(savedReminder).toBe(reminderValue);
+    await agenda.getByRole("checkbox", { name: "Mark done Plan next week" }).click();
+    await expect(agenda.getByRole("checkbox", { name: "Reopen Plan next week" })).toBeChecked();
+    await expect(agenda.getByRole("button", { name: /^(?!(?:Reschedule|Add to focus|Remove from focus|Focus list full)).*Plan next week/ })).toContainText("Done");
+    await expect(agenda.getByRole("button", { name: "Reschedule Plan next week" })).toHaveCount(0);
+    await expect.poll(plannedReminder).toBeNull();
+    await agenda.getByRole("button", { name: "Undo", exact: true }).click();
+    await expect(agenda.getByRole("checkbox", { name: "Mark done Plan next week" })).not.toBeChecked();
+    await expect.poll(plannedReminder).toBe(+futureReminder);
+    await expect.poll(savedReminder).toBe(reminderValue);
+    await calendar.getByRole("button", { name: "Today", exact: true }).click();
+    await calendar.getByRole("button", { name: "Previous week" }).click();
+    await expect(agenda.getByText("No scheduled tasks.")).toBeVisible();
+    await calendar.getByRole("button", { name: "Today", exact: true }).click();
+    const agendaTaskButton = agenda.getByRole("button", { name: /^(?!(?:Reschedule|Add to focus|Remove from focus|Focus list full)).*Verify the checkout/ });
+    const selectedCalendarDay = await agenda.getByRole("heading", { level: 3 }).innerText();
+    await agendaTaskButton.click();
+    const agendaTask = page.getByRole("dialog", { name: "Edit task", exact: true });
+    await expect(agendaTask.getByRole("textbox", { name: "Subject" })).toHaveValue("Verify the checkout.");
+    await agendaTask.getByRole("textbox", { name: /Details/ }).fill("Updated from the calendar agenda.");
+    await agendaTask.getByRole("button", { name: "Save task" }).click();
+    await expect(calendar.getByRole("button", { name: "Week", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(agenda.getByRole("heading", { level: 3 })).toHaveText(selectedCalendarDay);
+    await expect(agendaTaskButton).toBeFocused();
+    await agendaTaskButton.click();
+    await expect(agendaTask.getByRole("textbox", { name: /Details/ })).toHaveValue("Updated from the calendar agenda.");
+    await agendaTask.getByRole("button", { name: "Back to calendar", exact: true }).click();
+    await expect(agenda.getByRole("heading", { level: 3 })).toHaveText(selectedCalendarDay);
+    await expect(agendaTaskButton).toBeFocused();
+    await agenda.getByRole("button", { name: /Codex fixture/ }).click();
+    const calendarSource = page.getByRole("dialog", { name: "Recent session details" });
+    await expect(calendarSource.getByRole("article", { name: "Matching message" })).toContainText("A newer reply.");
+    const backToCalendar = calendarSource.getByRole("button", { name: "Back to calendar", exact: true });
+    await expect(backToCalendar).toBeInViewport();
+    await backToCalendar.click();
+    await expect(agenda.getByRole("button", { name: /Codex fixture/ })).toBeFocused();
+    await agenda.getByRole("button", { name: /Codex fixture/ }).click();
+    await expect(calendarSource.getByRole("button", { name: "Close recent session details" })).toBeInViewport();
+    await page.keyboard.press("Escape");
+    await expect(agenda.getByRole("button", { name: /Codex fixture/ })).toBeFocused();
+    await calendar.getByRole("button", { name: "Close calendar" }).click();
+    await dashboard().getByRole("button", { name: "Tasks", exact: true }).click();
+    await page.getByRole("dialog", { name: "Tasks", exact: true }).getByRole("button", { name: "Open original reply" }).click();
+    const taskSource = page.getByRole("dialog", { name: "Recent session details" });
+    await expect(taskSource.getByRole("article", { name: "Matching message" })).toContainText("Checkout inspected.");
+    await expect(taskSource.getByText("A newer reply.", { exact: true })).toBeVisible();
+    await taskSource.getByRole("button", { name: "Close recent session details" }).click();
     await timeline.getByRole("button", { name: /Latest.*Check the mobile layout/ }).click();
     await expect(live.locator(".dashboard-briefing")).toContainText("Ready for the next instruction.");
     await page.setViewportSize({ width: 780, height: 850 });
@@ -876,6 +1028,11 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await expect(turns).toContainText("Latest");
     await page.setViewportSize(initialPreviewSize);
     const references = live.getByRole("region", { name: "Referenced files and links" });
+    await live.getByRole("button", { name: "Sample image", exact: true }).click();
+    const imagePreview = page.getByRole("dialog", { name: "File preview" });
+    await expect.poll(() => imagePreview.getByRole("img", { name: "sample.png" })
+      .evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1);
+    await imagePreview.getByRole("button", { name: "Close file preview" }).click();
     await references.getByRole("button", { name: "View Release notes", exact: true }).click();
     const filePreview = page.getByRole("dialog", { name: "File preview" });
     const reader = filePreview.getByRole("article", { name: "Markdown document" });
@@ -1015,6 +1172,9 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await expect(screenshots.getByRole("listitem")).toHaveCount(2);
     if (process.platform !== "win32") {
       const queueFollowUp = live.getByRole("button", { name: "Queue follow-up", exact: true });
+      await live.getByRole("button", { name: "Send now", exact: true }).click();
+      await expect(live.getByRole("alert")).toContainText("Your draft is ready to retry or queue.");
+      await expect(screenshots.getByRole("listitem")).toHaveCount(2);
       await queueFollowUp.click();
       await expect(live.getByText("Queued · sends when the agent is ready")).toBeVisible();
       await expect(live.getByText("2 screenshots queued with follow-up", { exact: true })).toBeVisible();
@@ -1036,7 +1196,12 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     }
     const activityToolbar = live.locator(".dashboard-live-session:visible .dashboard-live-toolbar");
     await expect.poll(() => activityToolbar.evaluate((element) => getComputedStyle(element, "::after").animationName))
-      .toBe("dashboard-header-sweep");
+      .toBe("dashboard-working-track");
+    await expect.poll(() => activityToolbar.evaluate((element) => getComputedStyle(element, "::after").animationIterationCount))
+      .toBe("infinite");
+    const initialPosition = await activityToolbar.evaluate((element) => getComputedStyle(element, "::after").backgroundPosition);
+    await expect.poll(() => activityToolbar.evaluate((element) => getComputedStyle(element, "::after").backgroundPosition))
+      .not.toBe(initialPosition);
     const workTimer = activityToolbar.getByRole("timer", { name: "Time working" });
     await expect(workTimer).toHaveText(/^0:[0-5][1-9]$/, { timeout: 4000 });
     const meterBar = dashboard().locator(".dashboard-activity-meter i").first();
@@ -1065,6 +1230,8 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await expect(live.getByText("Loading preview…")).toHaveCount(0);
     expect((await switchboard.boundingBox())!.height).toBe(switchboardHeight);
     await expect(activityToolbar).toHaveAttribute("data-working", "false");
+    await expect.poll(() => activityToolbar.evaluate((element) => getComputedStyle(element, "::after").animationName))
+      .toBe("none");
     await expect(workTimer).toHaveCount(0);
     if (process.platform === "win32") await live.getByRole("button", { name: "Send follow-up" }).click();
     else {
@@ -2271,8 +2438,14 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await recentDialog.getByRole("button", { name: "End Release checkpoint", exact: true }).click();
     await expect(recentDialog.getByRole("button", { name: "Resume session", exact: true })).toBeVisible();
     await expect.poll(() => app.evaluate(() => (globalThis as any).endedDrawerShell)).toBe("resumed-release");
+    await app.evaluate(({ BrowserWindow }, { sessions, release }) => {
+      BrowserWindow.getAllWindows()[0].webContents.send("event", { event: "store", sessions: sessions.map((row) =>
+        row.sessionID === release.sessionID ? { ...row, closedAt: Date.now() } : row) });
+    }, { sessions: scopedRows, release });
     await recentDialog.getByRole("button", { name: "Close recent session details" }).click();
     await expect(recentPanel).toBeVisible();
+    await expect(recentPanel.getByRole("region", { name: "Recently closed", exact: true })
+      .getByRole("button", { name: /Resume Release checkpoint in/ })).toBeVisible();
     await dashboard().getByRole("button", { name: "Recent", exact: true }).press("Escape");
     await expect(recentPanel).toBeHidden();
     await expect(restoredLive.locator(".dashboard-live-toolbar:visible")).toContainText("Codex fixture");
@@ -2583,6 +2756,128 @@ test("a fresh profile discovers existing local provider sessions", async () => {
   }
 });
 
+test("Today opens once per local day after opt-in and defers to task notifications", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rh-daily-today-"));
+  const data = path.join(dir, "preview");
+  const env = { ...process.env, RUNHUDDLE_DATA: data };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const app = await electron.launch({
+    args: process.env.RUNHUDDLE_TEST_EXECUTABLE ? [] : [path.resolve(".")],
+    env, executablePath: process.env.RUNHUDDLE_TEST_EXECUTABLE,
+  });
+  try {
+    const page = await dashboardPage(app);
+    const today = page.getByRole("dialog", { name: "Today", exact: true });
+    const home = page.getByRole("dialog", { name: "RunHuddle" });
+    const focus = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus());
+    await page.clock.setFixedTime(new Date(2026, 10, 25, 23, 55));
+    await home.getByRole("button", { name: "Today", exact: true }).click();
+    const daily = today.getByRole("checkbox", { name: "Open Today on my first visit each day" });
+    await expect(daily).not.toBeChecked();
+    await daily.check();
+    await today.getByRole("button", { name: "Close Today" }).click();
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("lastTodayVisit"))).toBe("2026-11-25");
+
+    await page.clock.setFixedTime(new Date(2026, 10, 26, 8));
+    await focus();
+    await expect(today).toBeVisible();
+    await today.getByRole("button", { name: "New task", exact: true }).click();
+    const composer = page.getByRole("dialog", { name: "New task", exact: true });
+    await composer.getByRole("textbox", { name: "Subject" }).fill("Check the reminder");
+    await composer.getByRole("button", { name: "Save task" }).click();
+    const taskID = await page.evaluate(() => JSON.parse(localStorage.getItem("runhuddleTasks") || "[]")[0].id);
+    await focus();
+    await expect(today).toHaveCount(0);
+
+    await page.clock.setFixedTime(new Date(2026, 10, 27, 8));
+    await focus();
+    await app.evaluate(({ BrowserWindow }, id) => {
+      BrowserWindow.getAllWindows()[0].webContents.send("event", { event: "open-task", id });
+    }, taskID);
+    const tasks = page.getByRole("dialog", { name: "Tasks", exact: true });
+    await expect(tasks.getByRole("textbox", { name: "Subject" })).toHaveValue("Check the reminder");
+    await expect(today).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("lastTodayVisit"))).toBe("2026-11-26");
+    await tasks.getByRole("button", { name: "Close tasks" }).click();
+    await page.clock.setFixedTime(new Date(2026, 10, 27, 9));
+    await focus();
+    await expect(today).toBeVisible();
+    const workspace = dir;
+    await app.evaluate(({ BrowserWindow }, cwd) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      const sessions = [
+        { provider: "Codex", sessionID: "11111111-1111-4111-8111-111111111111", terminalId: "morning-input",
+          cwd, project: "Morning", title: "Approve staging work", state: "needsInput", updated: Date.now() / 1000, preview: "" },
+        { provider: "Codex", sessionID: "22222222-2222-4222-8222-222222222222", terminalId: "morning-review",
+          cwd, project: "Morning", title: "Review release notes", state: "idle", updated: Date.now() / 1000, preview: "" },
+      ];
+      window.webContents.send("event", { event: "terminals", terminals: sessions.map((row) =>
+        ({ id: row.terminalId, agent: "codex", cwd, sessionID: row.sessionID, title: row.title, exited: false })) });
+      window.webContents.send("event", { event: "store", sessions });
+      window.webContents.send("event", { event: "inbox", entries: [{
+        id: "morning-completion", kind: "completion", provider: sessions[1].provider, sessionID: sessions[1].sessionID,
+        body: sessions[1].title, createdAt: Date.now(),
+      }] });
+    }, workspace);
+    await expect(today.getByRole("region", { name: "Needs you" })).toContainText("Approve staging work");
+    await expect(today.getByRole("region", { name: "Ready to review" })).toContainText("Review release notes");
+    const focusList = today.getByRole("region", { name: "My focus" });
+    const addToFocus = focusList.getByRole("button", { name: "Add to focus" });
+    await addToFocus.click();
+    const focusSearch = focusList.getByRole("searchbox", { name: "Search tasks and sessions" });
+    await expect(focusSearch).toBeFocused();
+    await focusSearch.fill("check the reminder");
+    await focusList.getByRole("button", { name: /Check the reminder/ }).click();
+    await addToFocus.click();
+    await focusSearch.fill("release notes");
+    await focusList.getByRole("button", { name: /Review release notes/ }).click();
+    await focusList.getByRole("button", { name: "Move Review release notes up" }).click();
+    await expect(focusList.getByRole("listitem").first()).toContainText("Review release notes");
+    await focusList.getByRole("button", { name: "Move Check the reminder up" }).click();
+    await focusList.getByRole("button", { name: "Continue Check the reminder" }).click();
+    await expect(tasks.getByRole("textbox", { name: "Subject" })).toHaveValue("Check the reminder");
+    await tasks.getByRole("button", { name: "Close tasks" }).click();
+    await home.getByRole("button", { name: "Today", exact: true }).click();
+    await expect(focusList.getByRole("listitem")).toHaveCount(2);
+    await expect(focusList.getByRole("listitem").first()).toContainText("Check the reminder");
+    await today.getByRole("button", { name: "Close Today" }).click();
+    await home.getByRole("button", { name: "Inspect Approve staging work" }).click({ button: "right" });
+    const sessionMenu = home.getByRole("button", { name: "Add to focus", exact: true });
+    await sessionMenu.click();
+    await home.getByRole("button", { name: "Remove from focus", exact: true }).click();
+    await expect(sessionMenu).toBeEnabled();
+    await sessionMenu.click();
+    await page.keyboard.press("Escape");
+    await home.getByRole("button", { name: "Today", exact: true }).click();
+    await expect(focusList.getByRole("listitem")).toHaveCount(3);
+    await focusList.getByRole("button", { name: "Remove Check the reminder from focus" }).click();
+    await today.getByRole("button", { name: "Close Today" }).click();
+    await home.getByRole("button", { name: "Tasks", exact: true }).click();
+    await tasks.getByRole("button", { name: "Add to focus · Check the reminder", exact: true }).click();
+    await tasks.getByRole("button", { name: "Remove from focus · Check the reminder", exact: true }).click();
+    await expect(tasks.getByRole("button", { name: "Add to focus · Check the reminder", exact: true })).toBeEnabled();
+    await tasks.getByRole("button", { name: "Add to focus · Check the reminder", exact: true }).click();
+    await tasks.getByRole("button", { name: "Close tasks" }).click();
+    await home.getByRole("button", { name: "Today", exact: true }).click();
+    await focusList.getByRole("button", { name: "Wrap up", exact: true }).click();
+    await focusList.getByRole("textbox", { name: "Checkpoint for Check the reminder" }).fill("Check the registrar before renewing.");
+    await focusList.getByRole("textbox", { name: "Checkpoint for Review release notes" }).fill("Verify the staging deployment.");
+    await focusList.getByRole("button", { name: "Save checkpoints" }).click();
+    await today.getByRole("button", { name: "Close Today" }).click();
+    await page.clock.setFixedTime(new Date(2026, 10, 28, 8));
+    await focus();
+    await expect(focusList.getByRole("listitem").filter({ hasText: "Check the reminder" })).toContainText("Checkpoint · Check the registrar before renewing.");
+    await expect(focusList.getByRole("listitem").filter({ hasText: "Review release notes" })).toContainText("Saved next step · Verify the staging deployment.");
+    await expect(focusList.getByRole("listitem").filter({ hasText: "Approve staging work" })).not.toContainText("Verify the staging deployment.");
+  } finally {
+    await closeUI(app);
+    const service = new Service(path.join(data, "service-v2"));
+    try { if (await service.connectExisting()) await service.call("shutdown"); } finally { service.disconnect(); }
+    await removeFixture(dir);
+  }
+});
+
 test("Quick Terminal keeps its shell and keyboard shortcuts can be remapped", async () => {
   test.setTimeout(45000);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rh-keyboard-ui-"));
@@ -2603,6 +2898,49 @@ test("Quick Terminal keeps its shell and keyboard shortcuts can be remapped", as
     const terminalInput = () => quick().locator(".xterm-helper-textarea");
     const paletteInput = () => palette().getByRole("textbox", { name: "Search commands, sessions, and projects" });
     await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.keyboard.press("ControlOrMeta+Shift+y");
+    const capture = page.getByRole("dialog", { name: "New task", exact: true });
+    const taskTitle = capture.getByRole("textbox", { name: "Subject", exact: true });
+    await expect(taskTitle).toBeFocused();
+    await taskTitle.fill("Renew the domain");
+    const taskDetails = capture.getByRole("textbox", { name: /Details/ });
+    await taskDetails.fill("Check registrar settings");
+    await taskDetails.press("End");
+    await taskDetails.press("Enter");
+    await page.keyboard.insertText("Check renewal date");
+    await expect(taskDetails).toHaveValue("Check registrar settings\nCheck renewal date");
+    await capture.getByRole("button", { name: "Save task" }).click();
+    await expect(capture).toHaveCount(0);
+    await dashboard().getByRole("button", { name: "Tasks", exact: true }).click();
+    const tasks = () => page.getByRole("dialog", { name: "Tasks", exact: true });
+    await expect(tasks().getByRole("region", { name: "Inbox" })).toContainText("Renew the domain");
+    await expect(tasks().getByRole("button", { name: "Add Renew the domain to calendar" })).toHaveCount(0);
+    await app.evaluate(({ Notification }) => {
+      Notification.isSupported = () => true;
+      Notification.prototype.show = function () {
+        Object.assign(globalThis, { testTaskNotification: this });
+        this.emit("show");
+      };
+    });
+    await tasks().getByRole("button", { name: "Edit Renew the domain" }).click();
+    await tasks().getByLabel(/Reminder date and time/).fill("2020-01-01T09:00");
+    await tasks().getByRole("button", { name: "Save task" }).click();
+    await expect(tasks().getByRole("region", { name: "Overdue" })).toContainText("Renew the domain");
+    const calendarPath = path.join(dir, "task.ics");
+    await app.evaluate(({ dialog }, destination) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: destination });
+    }, calendarPath);
+    await tasks().getByRole("button", { name: "Add Renew the domain to calendar" }).click();
+    await expect(tasks().getByRole("status")).toContainText("Calendar file saved.");
+    const calendar = fs.readFileSync(calendarPath, "utf8");
+    const expectedStart = new Date("2020-01-01T09:00").toISOString().replace(/[-:]/g, "").replace(/\.000Z$/, "Z");
+    expect(calendar).toContain("DTSTART:" + expectedStart);
+    expect(calendar).not.toContain("Check registrar settings");
+    await expect.poll(() => app.evaluate(() => Boolean((globalThis as any).testTaskNotification))).toBe(true);
+    await page.keyboard.press("Escape");
+    await app.evaluate(() => (globalThis as any).testTaskNotification.emit("click"));
+    await expect(tasks().getByRole("textbox", { name: "Subject", exact: true })).toHaveValue("Renew the domain");
+    await page.keyboard.press("Escape");
     await dashboard().getByRole("button", { name: "Recent", exact: true }).focus();
     await page.keyboard.press("ControlOrMeta+p");
     await expect(paletteInput()).toBeFocused();
@@ -2678,6 +3016,14 @@ test("Quick Terminal keeps its shell and keyboard shortcuts can be remapped", as
     await closeUI(app);
     app = await electron.launch(launch);
     page = await dashboardPage(app);
+    await dashboard().getByRole("button", { name: "Tasks", exact: true }).click();
+    await tasks().getByRole("button", { name: "Edit Renew the domain" }).click();
+    await expect(tasks().getByRole("textbox", { name: /Details/ })).toHaveValue("Check registrar settings\nCheck renewal date");
+    await tasks().getByRole("button", { name: "Cancel", exact: true }).click();
+    await tasks().getByRole("checkbox", { name: "Complete Renew the domain" }).click();
+    await tasks().getByRole("checkbox", { name: "Show completed" }).check();
+    await expect(tasks().getByRole("region", { name: "Completed" })).toContainText("Renew the domain");
+    await page.keyboard.press("Escape");
     await page.keyboard.press("ControlOrMeta+Shift+p");
     await expect(paletteInput()).toBeFocused();
     await paletteInput().fill("> keyboard");

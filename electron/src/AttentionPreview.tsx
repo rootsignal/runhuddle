@@ -3,7 +3,7 @@ import { TurnChangedFiles } from "./TurnChanges";
 import { ReplyReferences } from "./ReplyReferences";
 import type { TerminalPermissionPrompt } from "./TerminalPermission";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import type { InboxEntry, InboxPreview, PreviewTurn, Session, SessionRecap, TurnChanges } from "./types";
+import type { HistoryAnchor, InboxEntry, InboxPreview, PreviewTurn, Session, SessionRecap, TurnChanges } from "./types";
 
 function previewInline(text: string, linksAsLabels = false) {
   const display = linksAsLabels ? text.replace(/\[([^\]\n]+)\]\((?:<[^>\n]+>|[^\s)]+)\)/g, "$1") : text;
@@ -95,7 +95,9 @@ function quickRepliesFor(reply: string): QuickReply[] {
   }).slice(0, 2);
 }
 
-export function AttentionPreview({ enabled = true, id, kind, recap, updated, liveSession, permission, liveState, submitted, compactTurns, followUpQueued, checkoutSummary, turnChanges, hiddenSections, reviewID, onReview, onFileReference, onBrowserReference, onReadHistory, onOpenTerminal, onStartHandoff, onQuickReplies, aiQuickReplies = false }: {
+export type ReplyTask = { id: string; subject: string; details: string; anchor: HistoryAnchor };
+
+export function AttentionPreview({ enabled = true, id, kind, recap, updated, liveSession, permission, liveState, submitted, compactTurns, followUpQueued, checkoutSummary, turnChanges, hiddenSections, reviewID, onReview, onFileReference, onBrowserReference, onReadHistory, onOpenTerminal, onStartHandoff, onReplyTask, onQuickReplies, aiQuickReplies = false }: {
   enabled?: boolean;
   id: string;
   kind: InboxEntry["kind"];
@@ -115,6 +117,7 @@ export function AttentionPreview({ enabled = true, id, kind, recap, updated, liv
   onOpenTerminal?: () => void;
   onStartHandoff?: () => void;
   aiQuickReplies?: boolean;
+  onReplyTask?: (task: ReplyTask | undefined) => void;
   onQuickReplies?: (value: QuickReplies | undefined) => void;
   onFileReference?: (file: string) => void;
   onBrowserReference?: (url: string) => Promise<void>;
@@ -179,6 +182,19 @@ export function AttentionPreview({ enabled = true, id, kind, recap, updated, liv
   const screenshotCount = waiting ? submitted?.screenshots : shown?.screenshots;
   const changed = !waiting && turnChanges?.find((item) => item.instructionAt === shown?.instructionAt);
   const answer = waiting ? undefined : shown?.answer;
+  const lastLine = answer?.trimEnd().split("\n").at(-1)?.trim().replace(/\*\*/g, "");
+  const taskSubject = !shown?.truncated && lastLine?.match(/^(?:Next step|Needs your decision):[ \t]+(.+)$/i)?.[1].trim();
+  const taskAnchor = shown?.replyAnchor;
+  const taskOffset = taskAnchor?.offset;
+  const taskFingerprint = taskAnchor?.fingerprint;
+  const taskTextOffset = taskAnchor?.textOffset;
+  useEffect(() => {
+    if (!onReplyTask || !answer || !taskSubject || taskOffset === undefined ||
+        !taskFingerprint || taskTextOffset === undefined) return;
+    onReplyTask({ id, subject: taskSubject, details: answer,
+      anchor: { offset: taskOffset, fingerprint: taskFingerprint, textOffset: taskTextOffset } });
+    return () => onReplyTask(undefined);
+  }, [id, answer, taskSubject, taskOffset, taskFingerprint, taskTextOffset, onReplyTask]);
   const replyForSuggestions = enabled && !failed && !historical && !waiting && kind === "completion"
     ? (preview?.answer || preview?.update)?.trim() : undefined;
   const suggestionInstruction = preview?.instruction ?? "";

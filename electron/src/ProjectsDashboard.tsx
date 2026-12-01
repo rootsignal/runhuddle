@@ -1,7 +1,8 @@
+import type { FocusAction } from "./Today";
 import { EditorButton } from "./EditorButton";
 /// <reference lib="es2024.collection" />
 import { TerminalPermissionObserver, type TerminalPermissionPrompt } from "./TerminalPermission";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { readPosition, savePosition } from "./dashboard-position";
 import { ConversationSearch } from "./ConversationSearch";
 import { BrowserPreview } from "./BrowserPreview";
@@ -12,7 +13,7 @@ import { SessionHistory } from "./SessionHistory";
 import { SessionStatus } from "./SessionStatus";
 import { ProjectFileDialog } from "./ReplyReferences";
 import { CheckoutSummary } from "./CheckoutSummary";
-import { AttentionPreview, previewSections, type PreviewSection, type QuickReplies } from "./AttentionPreview";
+import { AttentionPreview, previewSections, type PreviewSection, type QuickReplies, type ReplyTask } from "./AttentionPreview";
 import { ProjectSessionReview } from "./ProjectSessionReview";
 import { ProjectConversationPreview, RecentConversationDialog } from "./ProjectConversationPreview";
 import { ProjectHistoryReview } from "./ProjectHistoryReview";
@@ -20,7 +21,7 @@ import { DashboardCleanup, type CleanupSuggestion } from "./DashboardCleanup";
 import { emptyDraft, maxFollowUpLength, type FollowUpDraft, type useDashboardDrafts } from "./dashboard-drafts";
 import logo from "../assets/icon.png";
 import { AgentIcon, Icon } from "./Icons";
-import type { ContinuationLink, DashboardRequest, HistorySearchResult, GitTurnSnapshot, InboxEntry, Session, SessionRecap, TerminalInfo, TurnChanges } from "./types";
+import type { ContinuationLink, DashboardRequest, HistoryAnchor, HistorySearchResult, GitTurnSnapshot, InboxEntry, Session, SessionRecap, TerminalInfo, TurnChanges } from "./types";
 
 export type SessionDetails = { name: string; next: string };
 
@@ -67,7 +68,7 @@ function WorkingDuration({ since }: { since: number }) {
     title="Time since RunHuddle detected this work period">{clock}</span>;
 }
 
-export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, appError, onDismissError, onReconnect, menuCommand, onProjectContext, paletteShortcut, onCommandPalette, onManageHidden, onRecordOpened, onNotes, onSaveExcerpt, onContinue, continuations, onReopenBrowserSession, folders, sessions, pinned, inbox, recaps, details, submitted, onSubmitted, lockedTerminals, connected, followUps, onDraftTerminal, onViewTerminal, onTerminalLock, onEndSession, openedSessions, terminals, compactShell, terminalServiceUpdate, launchedTerminal, launchInTerminal, onLaunchHandled, onStartDrawerShell, onLaunch, protectedSessions, onCleanup, onRename, onEdit, onPin, onResume, onReview }: {
+export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, appError, onDismissError, onReconnect, menuCommand, onProjectContext, paletteShortcut, onCommandPalette, onTasks, onCalendar, onToday, focusAction, onLeaveCalendar, onCreateTask, taskReminder, onManageHidden, onRecordOpened, onNotes, onSaveExcerpt, onContinue, continuations, onReopenBrowserSession, folders, sessions, pinned, inbox, recaps, details, submitted, onSubmitted, lockedTerminals, connected, followUps, onDraftTerminal, onViewTerminal, onTerminalLock, onEndSession, openedSessions, terminals, compactShell, terminalServiceUpdate, launchedTerminal, launchInTerminal, onLaunchHandled, onStartDrawerShell, onLaunch, protectedSessions, onCleanup, onRename, onEdit, onPin, onResume, onReview }: {
   open: boolean;
   connectionStatus: string;
   appError: string;
@@ -78,6 +79,13 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
   onProjectContext: (folder: string) => void;
   paletteShortcut: string;
   onCommandPalette: () => void;
+  onTasks: () => void;
+  onCalendar: () => void;
+  onToday: () => void;
+  focusAction: FocusAction;
+  onLeaveCalendar: () => void;
+  onCreateTask: (row: Session, subject: string, details: string, anchor: HistoryAnchor) => void;
+  taskReminder?: ReactNode;
   onManageHidden: () => void;
   onRecordOpened: (id: string) => void;
   onNotes: (folder: string) => void;
@@ -182,6 +190,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
   function cancelQueuedFollowUp(id: string) {
     setQueuedFollowUps(({ [id]: _removed, ...remaining }) => remaining);
   }
+  const [replyTask, setReplyTask] = useState<ReplyTask>();
   const [quickReplies, setQuickReplies] = useState<QuickReplies>();
   const [suggestNextSteps, setSuggestNextSteps] = useState(() => readPosition("dashboardSuggestNextSteps", false));
   useEffect(() => { savePosition("dashboardSuggestNextSteps", suggestNextSteps); }, [suggestNextSteps]);
@@ -303,7 +312,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
     showShell(folder);
     if (drawerTerminal?.cwd !== folder) void startDrawerShell(folder);
   }
-  async function sendMessage(id: string, title: string, send: (text: string, files: File[]) => Promise<void | "waiting">, followUpID?: string, queued = false) {
+  async function sendMessage(id: string, title: string, send: (text: string, files: File[]) => Promise<void | "waiting">, followUpID?: string, queued = false, steer = false) {
     if (followUpID && !followUps.ready) return;
     const draft = followUpID ? followUps.drafts[followUpID] ?? emptyDraft : { text: replyDrafts[id] ?? "", files: [] };
     const text = draft.text.trim();
@@ -316,7 +325,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
     try {
       if (await send(text, files) === "waiting") return false;
       if (followUpID) {
-        onSubmitted(id, { text: text || "Review the attached screenshots.", at, screenshots: files.length });
+        if (!steer) onSubmitted(id, { text: text || "Review the attached screenshots.", at, screenshots: files.length });
         followUps.updateDraft(followUpID, (current) => ({
           text: current.text === draft.text ? "" : current.text,
           pastedWords: current.text === draft.text ? undefined : current.pastedWords,
@@ -325,7 +334,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
       }
       setFeedback({ composeId: id, message: !followUpID
         ? `Reply to ${title} copied. Open the session to submit it.`
-        : "Follow-up sent." });
+        : steer ? "Follow-up sent to the working session." : "Follow-up sent." });
       return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -415,6 +424,8 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
   const inScope = (folder: string) => !hasProjectFilter || scopedFolders.includes(folder);
   const alerts = hasProjectFilter ? allAlerts.filter((entry) => inScope(byKey.get(key(entry))?.cwd ?? "")) : allAlerts;
   const allWorkSessions = sessions.filter((row) => !testFolders.has(row.cwd));
+  const recentlyClosed = allWorkSessions.filter((row) => !row.terminalId && !row.guardianReview && (row.closedAt ?? 0) > 0)
+    .sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0));
   const workSessions = allWorkSessions.filter((row) => inScope(row.cwd));
   const allLiveSessions = allWorkSessions.filter((row) => row.terminalId)
     .sort((a, b) => a.cwd.localeCompare(b.cwd) || key(a).localeCompare(key(b)));
@@ -443,10 +454,12 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
     return () => { active = false; };
   }, []);
   const [monitorTurnChanges, setMonitorTurnChanges] = useState(initialPendingCaptures.size > 0);
-  function submitLiveFollowUp(row: Session, queued = false) {
+  function submitLiveFollowUp(row: Session, queued = false, steer = false) {
     const id = key(row);
     return sendMessage("live:" + row.terminalId, details[id]?.name || row.title, async (text, files) => {
       const images = await Promise.all(files.map((file) => file.arrayBuffer()));
+      if (steer) return window.runhuddle.liveSessionFollowUp(
+        row.provider, row.sessionID, row.terminalId!, text, images, false, false, true);
       let timeout: ReturnType<typeof setTimeout> | undefined;
       const before = await Promise.race([
         window.runhuddle.gitTurnSnapshot(row.cwd).catch(() => undefined),
@@ -467,7 +480,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
         savePendingTurnChanges();
       }
       return result;
-    }, id, queued);
+    }, id, queued, steer);
   }
   const observedTurns = useRef({ allLiveSessions, liveState });
   observedTurns.current = { allLiveSessions, liveState };
@@ -870,7 +883,13 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
       case "open-session": {
         const row = byKey.get(menuCommand.session);
         if (!row) break;
-        if (menuCommand.notification) onOpen(row);
+        if (menuCommand.anchor) {
+          onRecordOpened(key(row));
+          setRecentActionError("");
+          rememberDetailsOrigin(false, menuCommand.anchor, menuCommand.fromCalendar);
+          setPickerOpen(false);
+          setRecentSelection(key(row));
+        } else if (menuCommand.notification) onOpen(row);
         else if (row.terminalId) void openRecentSession(row);
         else {
           recentPosition.current = { scroll: 0 };
@@ -1040,7 +1059,12 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
       }}>{fromRecent && <Icon name="stop" size={15} />} End {title}</button>
       <button autoFocus onClick={() => setConfirmEnd(undefined)}>Cancel</button>
     </>;
+    const focus = focusAction({ kind: "session", id: key(row) });
+    const focusButton = <button type="button" disabled={focus.disabled} onClick={focus.toggle}>
+      <Icon name="sun" size={15} /> {focus.label}
+    </button>;
     if (fromRecent) return <>
+      {focusButton}
       <button onClick={(event) => act(event, () => onContinue(row))}>
         <Icon name="arrow" size={15} /> Start new session with context…
       </button>
@@ -1052,6 +1076,9 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
       </button> : <p className="dashboard-preview-menu-note">End session is available when the agent is idle.</p>}
     </>;
     return <>
+      {focusButton}
+      {replyTask?.id === id && <button onClick={(event) => act(event, () =>
+        onCreateTask(row, replyTask.subject, replyTask.details, replyTask.anchor))}>Create task from reply…</button>}
       <button onClick={(event) => act(event, () => onRename(row))}>Rename session…</button>
       <button onClick={(event) => act(event, () => onContinue(row))}>Start new session with context…</button>
       <button onClick={(event) => act(event, () => onContinue(row, true))}>Continue with another agent…</button>
@@ -1071,17 +1098,17 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
     }
   }
   const [historyEntry, setHistoryEntry] = useState<{
-    result?: HistorySearchResult; picker: boolean; search: boolean; scroll: number; pickerScroll: number;
+    anchor?: HistoryAnchor; fromCalendar?: boolean; picker: boolean; search: boolean; scroll: number; pickerScroll: number;
     origin?: HTMLElement;
   }>();
   const pickerMounted = pickerOpen || (!!recentSelection && !!historyEntry?.picker);
-  function rememberDetailsOrigin(search: boolean, result?: HistorySearchResult) {
+  function rememberDetailsOrigin(search: boolean, anchor?: HistoryAnchor, fromCalendar?: boolean) {
     const focus = document.activeElement;
     setHistoryEntry({
-      result, search, picker: pickerOpen,
+      anchor, fromCalendar, search, picker: pickerOpen,
       scroll: dialog.current?.scrollTop ?? 0,
       pickerScroll: picker.current?.querySelector(".dashboard-project-picker-options, .dashboard-picker-search")?.scrollTop ?? 0,
-      origin: focus instanceof HTMLElement && focus.closest("dialog") === dialog.current ? focus : undefined,
+      origin: focus instanceof HTMLElement && (fromCalendar || focus.closest("dialog") === dialog.current) ? focus : undefined,
     });
   }
   function onOpen(target: Session | InboxEntry, search = false) {
@@ -1102,7 +1129,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
     if (!byKey.has(key(result))) return;
     onRecordOpened(key(result));
     setRecentActionError("");
-    rememberDetailsOrigin(search, result);
+    rememberDetailsOrigin(search, result.anchor);
     setPickerOpen(false);
     setRecentSelection(key(result));
   }
@@ -1116,6 +1143,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
   function closeRecentPreview(back: boolean) {
     setRecentSelection(undefined);
     setHistoryEntry(undefined);
+    if (historyEntry?.fromCalendar && !back) onLeaveCalendar();
     if (historyEntry && back) {
       const { picker: reopenPicker, search, scroll, pickerScroll, origin } = historyEntry;
       if (reopenPicker) setPickerOpen(true);
@@ -1246,7 +1274,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
     return <ProjectConversationPreview key={id} connected={connected} row={row} title={details[id]?.name || row.title}
       metadata={fromRecent ? `${name(row.cwd)} · ${row.provider}${row.updated > 0 ? ` · ${date(row.updated * 1000)}` : ""}` : undefined}
       linkedSessions={linked} recap={recaps?.[id]} onSaveExcerpt={(text) => onSaveExcerpt(row, text)}
-      next={details[id]?.next} inlineHistory anchor={fromRecent ? historyEntry?.result?.anchor : undefined}
+      next={details[id]?.next} inlineHistory anchor={fromRecent ? historyEntry?.anchor : undefined}
       onSave={(next) => onEdit(id, { name: details[id]?.name ?? "", next })}
       onReview={review ? () => onReview(review.id) : undefined}
       onResume={() => fromRecent ? openRecentSession(row, !historyEntry) : onResume(row)}
@@ -1314,6 +1342,37 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
       {recentActionError && !recentSelection && <span role="alert">{recentActionError}</span>}
     </div>;
   }
+  const [resumingClosed, setResumingClosed] = useState<string>();
+  const [closedResumeError, setClosedResumeError] = useState("");
+  function renderRecentlyClosed(rows: Session[], fromRecent: boolean) {
+    if (!rows.length) return null;
+    return <section className="dashboard-recently-closed" aria-label="Recently closed">
+      <h3>Recently closed</h3>
+      {rows.map((row) => {
+        const title = details[key(row)]?.name || row.title;
+        return <div className="dashboard-recently-closed-row" key={key(row)}>
+          <AgentIcon agent={row.provider.toLowerCase()} />
+          <div><strong title={title}>{title}</strong>
+            <small>{name(row.cwd)} · Closed <time dateTime={new Date(row.closedAt!).toISOString()}>{elapsed(row.closedAt!, +today)}</time></small>
+          </div>
+          <button className="secondary" type="button" aria-label={`Resume ${title} in ${name(row.cwd)}`}
+            disabled={!connected || !!resumingClosed} onClick={async () => {
+              setResumingClosed(key(row));
+              setClosedResumeError("");
+              try {
+                await openRecentSession(row, fromRecent);
+                if (fromRecent) setPickerOpen(false);
+              } catch (reason) {
+                setClosedResumeError(String(reason).replace(/^(?:Error: )?Error invoking remote method '[^']+': (?:Error: )?/, ""));
+              } finally {
+                setResumingClosed(undefined);
+              }
+            }}>{resumingClosed === key(row) ? "Resuming…" : "Resume"}</button>
+        </div>;
+      })}
+      {closedResumeError && <p role="alert">{closedResumeError}</p>}
+    </section>;
+  }
   function renderRecent() {
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
@@ -1324,7 +1383,9 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
       const text = `${details[key(row)]?.name ?? ""} ${row.title} ${row.cwd} ${row.provider}`.toLowerCase();
       return filter.every((word) => text.includes(word));
     };
-    const saved = allWorkSessions.filter((row) => !row.terminalId && !row.guardianReview && matchesRecent(row))
+    const closed = recentlyClosed.filter(matchesRecent).slice(0, 10);
+    const closedKeys = new Set(closed.map(key));
+    const saved = allWorkSessions.filter((row) => !row.terminalId && !row.guardianReview && !closedKeys.has(key(row)) && matchesRecent(row))
       .sort((a, b) => b.updated - a.updated);
     const groups = Map.groupBy(saved, (row) => row.updated * 1000 >= +todayStart ? "Today"
       : row.updated * 1000 >= +yesterdayStart ? "Yesterday" : "Earlier");
@@ -1344,6 +1405,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
         }} />
       {renderHistoryFeedback("recent")}
       <div ref={recentList} className="dashboard-project-picker-options dashboard-recent-list">
+      {renderRecentlyClosed(closed, true)}
       {recentLive.length > 0 && <section aria-label="Live">
         <div className="recency-label">Live</div>
         {recentLive.map((row) => pickerSession(row, "Live", duplicate(row)))}
@@ -1355,7 +1417,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
           {rows.map((row) => pickerSession(row, group, duplicate(row)))}
         </section> : null;
       })}
-      {!recentLive.length && !saved.length && <p>{filter.length ? "No matching sessions." : "No recent sessions."}</p>}
+      {!closed.length && !recentLive.length && !saved.length && <p>{filter.length ? "No matching sessions." : "No recent sessions."}</p>}
       </div>
     </>;
   }
@@ -1570,6 +1632,13 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
             </div>}
         </div>
         <div className="dashboard-masthead-actions">
+          <button className="dashboard-today-button" type="button" onClick={onToday}><Icon name="sun" size={17} /> Today</button>
+          <button className="dashboard-tool-icon" aria-label="Calendar" data-tooltip="Calendar" onClick={onCalendar}>
+            <Icon name="calendar" size={18} />
+          </button>
+          <button className="dashboard-tool-icon" aria-label="Tasks" data-tooltip="Tasks" onClick={onTasks}>
+            <Icon name="check" size={18} />
+          </button>
           <button className="dashboard-tool-icon dashboard-palette-button" aria-label="Command Palette" data-tour-anchor="dashboard-palette"
             data-tooltip={`Command Palette (${paletteShortcut})`} onClick={onCommandPalette}><Icon name="search" size={17} /></button>
           {focusedFolder && <button data-project-shell-toggle disabled={!connected || drawerOpening} onClick={() => void openProjectShell(focusedFolder)}>
@@ -1582,6 +1651,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
       </header>
       {connected && allLiveSessions.filter((row) => row.provider === "Codex" && (open || queuedFollowUps[key(row)])).map((row) =>
         <TerminalPermissionObserver key={row.terminalId} id={row.terminalId!} onPrompt={onPermission} onWorking={onTerminalWorking} />)}
+      {taskReminder}
       <div className="dashboard-body">
         {renderHistoryFeedback("dashboard")}
         {!connected && <section className="dashboard-live-unavailable dashboard-service-status" aria-label="Terminal service connection">
@@ -1802,6 +1872,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
                     <div className="dashboard-live-preview-scroll">
                       {current && view === "Preview" && <AttentionPreview enabled={open && showingLive} id={id} kind={state === "needsInput" ? "input" : "completion"}
                         onFileReference={(file) => setFilePreview({ source: row, file })} onBrowserReference={openBrowserReference}
+                        onReplyTask={setReplyTask}
                         onQuickReplies={setQuickReplies}
                         aiQuickReplies={aiQuickReplies && connected && state === "idle" && !question &&
                           !permissions[terminalId] && !queued}
@@ -1914,6 +1985,10 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
                           }}>Pasted {draft.pastedWords.toLocaleString()} {draft.pastedWords === 1 ? "word" : "words"}
                           <span>{expandedPaste === followUpID ? "Collapse" : "Show draft"}</span>
                         </button>}
+                        {canQueue && !terminalServiceUpdate && !question && !permissions[terminalId] && !queued &&
+                          <button type="button" className="secondary" disabled={!followUps.ready || !!sending || (!draft.text.trim() && !files.length)}
+                            title="Send an instruction during the current Codex turn"
+                            onClick={() => void submitLiveFollowUp(row, false, true)}>Send now</button>}
                         <button className="primary" disabled={(!question && (!followUps.ready || queued || (state !== "idle" && !canQueue))) || !!sending || (!input.value.trim() && (!!question || !files.length))}
                             title={question || queued ? undefined : state === "idle" ? "Press Enter to send" : canQueue ? "Press Enter to queue" : "Send when the agent is idle"}>{question ? "Copy reply" : queued ? "Queued" : canQueue ? "Queue follow-up" : "Send follow-up"}</button>
                       </form>
@@ -2019,6 +2094,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
           onToggle={(event) => {
             if (!event.currentTarget.matches(":popover-open")) setContext(undefined);
           }}>{sessionActions(contextSession)}</div>}
+        {!focusedFolder && !allLiveSessions.length && renderRecentlyClosed(recentlyClosed.slice(0, 5), false)}
         <section hidden={liveFirst || !!focusedFolder || !resume.length} className="dashboard-resume" aria-labelledby="dashboard-resume-title">
           <h3 id="dashboard-resume-title" tabIndex={-1}>Pick up where you left off</h3>
           <div className="dashboard-resume-grid">
@@ -2230,7 +2306,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
       {open && filePreview && <ProjectFileDialog source={filePreview.source} file={filePreview.file}
         onClose={() => setFilePreview(undefined)} />}
       {open && recentSelection && <RecentConversationDialog actions={recentRow ? recentSessionActions(recentRow) : undefined}
-        backLabel={historyEntry ? historyEntry.search ? "Back to search" : "Back" : undefined}
+        backLabel={historyEntry?.fromCalendar ? "Back to calendar" : historyEntry ? historyEntry.search ? "Back to search" : "Back" : undefined}
         onBack={() => closeRecentPreview(true)}>
         {recentRow ? conversationPreview(recentRow, true) : <div className="dashboard-live-unavailable">
           <div><strong>Session unavailable</strong><p>It may have been hidden or removed. Go back to choose another conversation.</p></div>

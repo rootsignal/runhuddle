@@ -6,6 +6,8 @@ import os from "node:os";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import pty from "node-pty";
+import xterm from "@xterm/xterm";
+import { codexWorkingPrompt, terminalScreen } from "./dashboard-follow-up.mjs";
 import {
   SessionLedger,
   providers,
@@ -176,6 +178,10 @@ async function create({ cwd, agent = "shell", cols = 100, rows = 30, resume, com
     cwd,
     agent,
     pty: child,
+    screen: agent === "codex" && process.platform !== "win32"
+      ? new xterm.Terminal({ cols, rows, scrollback: 0, allowProposedApi: true })
+      : undefined,
+    screenUpdates: Promise.resolve(),
     browserAgent,
     sessionID: identity.sessionID,
     exited: false,
@@ -228,6 +234,8 @@ async function create({ cwd, agent = "shell", cols = 100, rows = 30, resume, com
     };
   }
   child.onData((data) => {
+    if (t.screen) t.screenUpdates = t.screenUpdates.then(() =>
+      new Promise((resolve) => t.screen.write(data, resolve)));
     t.sequence++;
     t.historyEnd += data.length;
     t.history = (t.history + data).slice(-512 * 1024);
@@ -241,6 +249,10 @@ async function create({ cwd, agent = "shell", cols = 100, rows = 30, resume, com
     if (t.sessionID && ledger.release(providers[t.agent], t.sessionID, t.id))
       history();
     t.exited = true;
+    void t.screenUpdates.then(() => {
+      t.screen?.dispose();
+      t.screen = undefined;
+    });
     try { t.browserAgent?.cleanup(); } catch {}
     t.browserAgent = undefined;
     t.exitCode = exitCode;
@@ -284,7 +296,7 @@ const server = net.createServer((socket) => {
         clients.add(socket);
         send(socket, {
           request: request.request,
-          result: { protocol: PROTOCOL, pid: process.pid, browserTools: true, shellPromptVersion: 2, compactShell: process.platform !== "win32" && fs.existsSync("/bin/bash") },
+          result: { protocol: PROTOCOL, pid: process.pid, browserTools: true, shellPromptVersion: 2, codexScreen: true, recentlyClosed: true, codexSteering: true, compactShell: process.platform !== "win32" && fs.existsSync("/bin/bash") },
         });
         return;
       }
@@ -324,12 +336,29 @@ const server = net.createServer((socket) => {
         case "replay":
           if (!t) throw new Error("Terminal no longer exists");
           flushOutput(t);
+          if (request.includeScreen && t.screen) await t.screenUpdates;
           const start = t.historyEnd - t.history.length;
           result = {
+            screen: request.includeScreen && t.screen ? terminalScreen(t.screen) : undefined,
             data: t.history, sequence: t.sequence, cols: t.pty.cols, rows: t.pty.rows,
             sizes: t.sizes.map(({ offset, cols, rows }) => ({ offset: Math.max(0, offset - start), cols, rows })),
           };
           break;
+        case "steer-codex": {
+          result = false;
+          if (!t?.screen || t.exited || t.agent !== "codex" ||
+              typeof request.data !== "string" || request.data.length > 1024 * 1024) break;
+          const pending = t.screenUpdates;
+          await pending;
+          const current = ledger.rows.get(sessionKey(t));
+          if (t.exited || !t.screen || t.screenUpdates !== pending ||
+              Date.now() - (t.lastInputAt ?? 0) < 250 ||
+              current?.terminalId !== t.id || current.state !== "working" || !codexWorkingPrompt(terminalScreen(t.screen))) break;
+          t.lastInputAt = Date.now();
+          t.pty.write(request.data);
+          result = true;
+          break;
+        }
         case "write":
           if (!t || t.exited) throw new Error("Terminal is closed");
           if (
@@ -337,12 +366,14 @@ const server = net.createServer((socket) => {
             request.data.length > 1024 * 1024
           )
             throw new Error("Invalid input");
+          t.lastInputAt = Date.now();
           t.pty.write(request.data);
           break;
         case "resize":
           dimensions(request.cols, request.rows);
           if (t && !t.exited && (t.pty.cols !== request.cols || t.pty.rows !== request.rows)) {
             flushOutput(t);
+            if (t.screen) t.screenUpdates = t.screenUpdates.then(() => t.screen.resize(request.cols, request.rows));
             t.pty.resize(request.cols, request.rows);
             const size = { offset: t.historyEnd, cols: t.pty.cols, rows: t.pty.rows };
             if (t.sizes.at(-1).offset === size.offset) t.sizes.pop();

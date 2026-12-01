@@ -103,6 +103,20 @@ parentPort.on("message", (request) => {
     latestSearch = undefined;
     return;
   }
+  if (request.boundaries) {
+    const { id, sessions, boundaries } = request;
+    try {
+      const keys = sessions.map(historyKey);
+      parentPort.postMessage({ id, result: {
+        days: index.calendar(sessions, boundaries),
+        indexing: keys.some((key) => pending.has(key) || key === activeKey),
+        incomplete: keys.some((key) => checked.get(key)?.failed),
+      } });
+    } catch (error) {
+      parentPort.postMessage({ id, error: error.message });
+    }
+    return;
+  }
   if (request.id) {
     latestSearch = request;
     void setImmediate().then(() => runSearch(request));

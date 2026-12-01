@@ -6,7 +6,7 @@ const steps = [
   { id: "dashboard-review", title: "Review an update",
     text: "Select a live session and open Preview. Read Your instruction, then Agent update. Next review jumps to completed work, and Next attention jumps to sessions waiting for input." },
   { id: "dashboard-follow-up", title: "Send a follow-up",
-    text: "Write a follow-up in Preview and press Enter to send. Use Shift+Enter for a new line. When Queue follow-up is available, you can line up a message while the agent works." },
+    text: "Write a follow-up in Preview and press Enter to send. Use Shift+Enter for a new line. When Queue follow-up is available, you can line up a message while the agent works. Use Send now when available to steer the current turn." },
 ] as const;
 
 function placeCallout(target: DOMRect, card: DOMRect, width: number, height: number) {

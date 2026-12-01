@@ -50,13 +50,20 @@ export class HistoryIndex {
       END;
       CREATE TEMP TABLE eligible (source TEXT UNIQUE, priority INTEGER PRIMARY KEY);
     `);
+    if (!this.db.prepare("PRAGMA table_info(message)").all().some(({ name }) => name === "recorded_at")) {
+      this.transaction(() => {
+        this.db.exec("ALTER TABLE message ADD COLUMN recorded_at INTEGER");
+        this.db.exec("UPDATE source SET size = -1, cursor = 0, checkpoint = ''");
+      });
+    }
+    this.db.exec("CREATE INDEX IF NOT EXISTS message_recorded ON message(recorded_at, source)");
     this.statements = {
       source: this.db.prepare("SELECT * FROM source WHERE key = ?"),
       sources: this.db.prepare("SELECT key FROM source"),
       create: this.db.prepare("INSERT INTO source(key, identity) VALUES (?, ?)"),
       remove: this.db.prepare("DELETE FROM source WHERE key = ?"),
       clearTail: this.db.prepare("DELETE FROM message WHERE source = ? AND offset >= ?"),
-      insert: this.db.prepare("INSERT INTO message(source, offset, hash, body) VALUES (?, ?, ?, ?)"),
+      insert: this.db.prepare("INSERT INTO message(source, offset, hash, body, recorded_at) VALUES (?, ?, ?, ?, ?)"),
       save: this.db.prepare("UPDATE source SET cursor = ?, checkpoint = ?, size = ?, modified = ? WHERE key = ?"),
       eligible: this.db.prepare("INSERT OR IGNORE INTO eligible VALUES (?, ?)"),
     };
@@ -142,7 +149,7 @@ export class HistoryIndex {
           cursor = nextOffset;
           const message = line && historyMessage(agent, line);
           if (message) {
-            rows.push([offset, fingerprint(line), message.text]);
+            rows.push([offset, fingerprint(line), message.text, Date.parse(message.time) || null]);
             bytes += Buffer.byteLength(message.text);
           }
           if (nextOffset > offset && (bytes >= 1024 * 1024 || rows.length >= 512))
@@ -154,6 +161,24 @@ export class HistoryIndex {
     } finally {
       await file.close();
     }
+  }
+
+  calendar(sessions, boundaries) {
+    const lookup = new Map(sessions.map((session) => [historyKey(session), session]));
+    const dayActivity = this.db.prepare(`
+      SELECT source, offset, hash, recorded_at FROM (
+        SELECT source, offset, hash, recorded_at,
+          ROW_NUMBER() OVER (PARTITION BY source ORDER BY recorded_at DESC, offset DESC) AS rank
+        FROM message WHERE recorded_at >= ? AND recorded_at < ?
+      ) WHERE rank = 1 ORDER BY recorded_at DESC
+    `);
+    return boundaries.slice(0, -1).map((start, day) =>
+      dayActivity.all(start, boundaries[day + 1]).flatMap((row) => {
+        const session = lookup.get(row.source);
+        return session ? [{ ...session, at: row.recorded_at,
+          anchor: { offset: row.offset, fingerprint: row.hash, textOffset: 0 } }] : [];
+      }),
+    );
   }
 
   search(sessions, query) {
