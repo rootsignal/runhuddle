@@ -200,14 +200,7 @@ function App() {
       return next;
     });
   }
-  const [showGuide, setShowGuide] = useState(() => {
-    const status = localStorage.getItem("gettingStarted");
-    return status === "pending" || (!status && localStorage.getItem("sidebarMode") === null);
-  });
-  useEffect(() => {
-    if (showGuide && !localStorage.getItem("gettingStarted"))
-      localStorage.setItem("gettingStarted", "pending");
-  }, [showGuide]);
+  const [showGuide, setShowGuide] = useState(false);
   function dismissGuide() {
     localStorage.setItem("gettingStarted", "done");
     setShowGuide(false);

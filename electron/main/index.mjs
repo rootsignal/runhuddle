@@ -890,6 +890,16 @@ else {
         return runHistoryWorker({ session: historySource(row), anchor }, 10000).result;
       });
       handle("installed-review-agents", installedReviewAgents);
+      handle("startup-external-sessions", async (ids) => {
+        const requested = new Set(Array.isArray(ids) ? ids.slice(0, 12) : []);
+        const candidates = managed.filter((row) => row.provider === "Codex" &&
+          !row.terminalId && !row.guardianReview && requested.has(row.sessionID));
+        const matches = await Promise.all(candidates.map(async ({ sessionID }) => {
+          const owner = await codexLockOwner(sessionID).catch(() => undefined);
+          return owner && owner !== "RunHuddle" ? [[sessionID, owner]] : [];
+        }));
+        return Object.fromEntries(matches.flat());
+      });
       handle("review-project-history", async (folder, agent) => {
         if (typeof folder !== "string" || !Object.hasOwn(providers, agent)) throw Error("Choose a project and an agent.");
         if (recapRequest) throw Error("An AI review is already running.");

@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld("runhuddle", {
   saveNote: (draft) => invoke("save-note", draft),
   cancelProjectHistoryReview: (folder) => invoke("cancel-project-history-review", folder),
   installedReviewAgents: () => invoke("installed-review-agents"),
+  startupExternalSessions: (ids) => invoke("startup-external-sessions", ids),
   reviewProjectHistory: (folder, agent) => invoke("review-project-history", folder, agent),
   generateRecap: (provider, id, agent) => invoke("generate-recap", provider, id, agent),
   cancelRecap: (provider, id) => invoke("cancel-recap", provider, id),

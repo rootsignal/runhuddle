@@ -249,7 +249,7 @@ export function AttentionPreview({ enabled = true, id, kind, recap, updated, liv
   return <div className="dashboard-preview-layout" data-timeline={showTimeline && !compactTurns} data-compact={!!compactTurns}>
     <div className="dashboard-preview-body">
       <div className="dashboard-review-preview dashboard-briefing">
-        {liveSession && olderTurns.length > 0 && <nav className="dashboard-turn-navigation" aria-label="Recent turn controls">
+        {liveSession && olderTurns.length > 0 && <nav className="dashboard-turn-navigation" aria-label="Recent turn controls" data-tour-anchor="dashboard-turns">
           <span aria-live="polite">{historical
             ? <>Turn {olderTurns.length - olderIndex} of {olderTurns.length + 1}{historical.instructionAt && <> · <time
               dateTime={new Date(historical.instructionAt).toISOString()}>{new Date(historical.instructionAt).toLocaleString()}</time></>}</>

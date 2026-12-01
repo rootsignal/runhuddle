@@ -110,6 +110,7 @@ export function LaunchMenu({
       </div>
       <section className="launch-agent-section" aria-labelledby="launch-agent-heading">
         <h3 id="launch-agent-heading">AI session</h3>
+        <p>Choose an agent you have installed. RunHuddle uses your local CLI and its sign-in. Open Agent terminal in the session for any setup or permission prompts.</p>
         <div className="session-name-field">
           <label htmlFor="launch-session-name">Session name <small>Optional</small></label>
           <input id="launch-session-name" value={sessionName} maxLength={100} placeholder="Automatic title"

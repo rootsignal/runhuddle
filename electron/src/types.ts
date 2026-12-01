@@ -205,6 +205,7 @@ export interface ProjectHistoryReview {
 export interface API {
   cancelProjectHistoryReview(folder: string): Promise<void>;
   installedReviewAgents(): Promise<string[]>;
+  startupExternalSessions(ids: string[]): Promise<Record<string, string>>;
   reviewProjectHistory(folder: string, agent: string): Promise<ProjectHistoryReview>;
   generateRecap(provider: string, id: string, agent: string): Promise<SessionRecap>;
   cancelRecap(provider: string, id: string): Promise<void>;

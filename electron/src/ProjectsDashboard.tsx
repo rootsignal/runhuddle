@@ -171,6 +171,12 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
   }
   const [projectScope, setProjectScope] = useState<string[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [browseLibrary, setBrowseLibrary] = useState(false);
+  const [workGuide, setWorkGuide] = useState(() => readPosition<string>("workspaceGuidance", "start"));
+  function advanceWorkGuide(step: string) {
+    setWorkGuide(step);
+    savePosition("workspaceGuidance", step);
+  }
   const [pickerMode, setPickerMode] = useState<"Projects" | "Conversations" | "Recent">("Projects");
   const [filteringProjects, setFilteringProjects] = useState(false);
   const [pendingScope, setPendingScope] = useState<string[]>([]);
@@ -790,9 +796,58 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
   const liveAttention = liveSessions.filter((row) => inputIDs.has(key(row)) || row.state === "needsInput")
     .sort((a, b) => Number(Boolean(permissions[b.terminalId!])) - Number(Boolean(permissions[a.terminalId!])));
   const liveReviews = liveSessions.filter((row) => reviewIDs.has(key(row)) && liveState(row) !== "working" && !liveAttention.includes(row));
+  useEffect(() => {
+    if ((workGuide === "start" || workGuide === "review") && liveReviews.length > 0)
+      advanceWorkGuide("completed");
+  }, [workGuide, liveReviews.length]);
   const savedReviews = alerts.filter((entry) => entry.kind === "completion" && !byKey.get(key(entry))?.terminalId);
   const reviewsOnly = !focusedFolder && !liveSessions.length && savedReviews.length > 0;
   const showLivePanel = showingLive && (Boolean(focusedFolder) || liveSessions.length > 0 || reviewsOnly || browserOpen);
+  const showStart = !allLiveSessions.length && !hasProjectFilter && !browserOpen && !drawerVisible && !browseLibrary;
+  const startHistory = showStart ? conversationSessions.filter((row) => !row.terminalId)
+    .sort((a, b) => b.updated - a.updated) : [];
+  const startupCodexIDs = startHistory.filter((row) => row.provider === "Codex")
+    .slice(0, 12).map((row) => row.sessionID).join(",");
+  const [startupProbe, setStartupProbe] = useState<{ ids: string; owners: Record<string, string>; recovered: string[]; check: number; failed?: boolean }>();
+  const [needsAgentSetup, setNeedsAgentSetup] = useState(false);
+  const [startupCheck, setStartupCheck] = useState(0);
+  useEffect(() => {
+    if (!open || !showStart || !startupCodexIDs) return;
+    let cancelled = false;
+    void window.runhuddle.startupExternalSessions(startupCodexIDs.split(","))
+      .then((owners) => {
+        if (cancelled) return;
+        setStartupProbe((previous) => {
+          const prior = previous?.ids === startupCodexIDs ? previous : undefined;
+          const released = Object.keys(prior?.owners ?? {}).filter((id) => !owners[id]);
+          return { ids: startupCodexIDs, owners, check: startupCheck,
+            recovered: [...new Set([...(prior?.recovered ?? []), ...released])] };
+        });
+      }).catch(() => {
+        if (!cancelled) setStartupProbe((previous) => {
+          const prior = previous?.ids === startupCodexIDs ? previous : undefined;
+          return { ids: startupCodexIDs, owners: prior?.owners ?? {}, recovered: prior?.recovered ?? [],
+            check: startupCheck, failed: true };
+        });
+      });
+    return () => { cancelled = true; };
+  }, [open, showStart, startupCodexIDs, startupCheck]);
+  useEffect(() => {
+    if (!open || !showStart || startHistory.length) return;
+    let cancelled = false;
+    void window.runhuddle.installedReviewAgents().then((agents) => {
+      if (!cancelled) setNeedsAgentSetup(agents.length === 0);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [open, showStart, startHistory.length]);
+  const startupOwners = startupProbe?.ids === startupCodexIDs ? startupProbe.owners : undefined;
+  const externalStart = startHistory.filter((row) => row.provider === "Codex" && startupOwners?.[row.sessionID]);
+  const recentStart = startHistory.filter((row) => row.provider !== "Codex" || !startupOwners?.[row.sessionID]).slice(0, 3);
+  const recoveredStart = startHistory.find((row) => row.provider === "Codex" &&
+    startupProbe?.recovered.includes(row.sessionID) && !startupOwners?.[row.sessionID]);
+  const suggestedStart = recoveredStart ?? recentStart.find((row) => details[key(row)]?.next) ?? recentStart[0];
+  const suggestedNext = suggestedStart && details[key(suggestedStart)]?.next;
+  const checkingStartup = Boolean(startupCodexIDs && !startupOwners);
   const liveFirst = showingLive && (liveSessions.length > 0 || browserOpen || drawerVisible);
   useLayoutEffect(() => {
     if (!open) return;
@@ -801,7 +856,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
       const activeDialog = document.activeElement?.closest("dialog");
       if (activeDialog && activeDialog !== dialog.current) return;
       event.preventDefault();
-      if (liveFirst) {
+      if (liveFirst || showStart) {
         setFilteringProjects(false);
         setPickerMode("Conversations");
         setPickerOpen(true);
@@ -819,7 +874,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
     return () => {
       document.removeEventListener("keydown", focusSearch);
     };
-  }, [isMac, open, liveFirst]);
+  }, [isMac, open, liveFirst, showStart]);
   function nextInQueue(queue: Session[]) {
     const index = queue.findIndex((row) => row === activeLive);
     return queue.length ? queue[(index + 1) % queue.length] : undefined;
@@ -1632,11 +1687,11 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
             </div>}
         </div>
         <div className="dashboard-masthead-actions">
-          <button className="dashboard-today-button" type="button" onClick={onToday}><Icon name="sun" size={17} /> Today</button>
-          <button className="dashboard-tool-icon" aria-label="Calendar" data-tooltip="Calendar" onClick={onCalendar}>
+          <button className="dashboard-today-button" data-tour-anchor="dashboard-today" type="button" onClick={onToday}><Icon name="sun" size={17} /> Today</button>
+          <button className="dashboard-tool-icon" aria-label="Calendar" data-tooltip="Calendar" data-tour-anchor="dashboard-calendar" onClick={onCalendar}>
             <Icon name="calendar" size={18} />
           </button>
-          <button className="dashboard-tool-icon" aria-label="Tasks" data-tooltip="Tasks" onClick={onTasks}>
+          <button className="dashboard-tool-icon" aria-label="Tasks" data-tooltip="Tasks" data-tour-anchor="dashboard-tasks" onClick={onTasks}>
             <Icon name="check" size={18} />
           </button>
           <button className="dashboard-tool-icon dashboard-palette-button" aria-label="Command Palette" data-tour-anchor="dashboard-palette"
@@ -1682,7 +1737,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
             <EditorButton target={focusedFolder} project />
           </div>
         </div>}
-        <section id="dashboard-live-panel" hidden={!showLivePanel} className="dashboard-attention dashboard-live"
+        <section id="dashboard-live-panel" hidden={!showLivePanel || showStart} className="dashboard-attention dashboard-live"
           aria-label={reviewsOnly ? "Ready for review" : "Live sessions"}>
           {returnSession && interrupted && <div className="dashboard-live-actions dashboard-interruption">
               <button className="dashboard-return-session"
@@ -1822,12 +1877,12 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
                       </div>
                     </div>
                     <div className="dashboard-session-controls">
-                      <div role="group" aria-label="Session detail view">
+                      <div role="group" aria-label="Session detail view" data-tour-anchor="dashboard-views">
                         {(["Preview", "Terminal", "Changes"] as const).map((mode) =>
                           <button key={mode} aria-pressed={view === mode} onClick={() => selectView(followUpID, mode)}>{mode === "Terminal" ? "Agent terminal" : mode}</button>)}
                       </div>
                       {view === "Preview" && <>
-                        <button type="button" className="dashboard-tool-icon" aria-label="Preview layout" data-tooltip="Preview layout"
+                        <button type="button" className="dashboard-tool-icon" aria-label="Preview layout" data-tooltip="Preview layout" data-tour-anchor="dashboard-layout"
                           popoverTarget={id + "-preview-layout"}><Icon name="layout" size={17} /></button>
                         <div className="dashboard-session-popover dashboard-preview-layout-menu" id={id + "-preview-layout"}
                           popover="auto" role="group" aria-label="Preview sections">
@@ -1868,6 +1923,20 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
                       </div>
                     </div>
                   </div>
+                  {current && (workGuide === "start" || workGuide === "organize" || workGuide === "completed") && <aside className="workspace-guidance" aria-label="Workspace guidance">
+                    {workGuide === "completed" ? <>
+                      <div><strong>Your agent has an update</strong><p>Open Preview to read the reply and send a follow-up. Use Changes to inspect the current checkout. Preview layout lets you show recent turns, captured turn changes, and file references.</p></div>
+                      <button onClick={() => advanceWorkGuide("organize")}>Got it</button>
+                    </> : workGuide === "organize" ? <>
+                      <div><strong>Keep track of what comes next</strong><p>Today brings your work together. Add up to three tasks or sessions to My focus, or use Tasks to save a to-do and reminder.</p></div>
+                      <button onClick={onToday}>Open Today</button>
+                      <button onClick={() => advanceWorkGuide("done")}>Got it</button>
+                    </> : workGuide === "start" ? <>
+                      <div><strong>Your agent terminal is here</strong><p>Open Agent terminal to check startup, sign in, or answer a permission prompt. When the agent is ready, type your instruction there or send it from Preview. Its reply and file changes stay alongside the terminal.</p></div>
+                      <button onClick={() => selectView(followUpID, "Terminal")}>Open Agent terminal</button>
+                      <button onClick={() => advanceWorkGuide("review")}>Got it</button>
+                    </> : null}
+                  </aside>}
                   <div className="dashboard-live-content" hidden={view !== "Preview"}>
                     <div className="dashboard-live-preview-scroll">
                       {current && view === "Preview" && <AttentionPreview enabled={open && showingLive} id={id} kind={state === "needsInput" ? "input" : "completion"}
@@ -2094,6 +2163,65 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
           onToggle={(event) => {
             if (!event.currentTarget.matches(":popover-open")) setContext(undefined);
           }}>{sessionActions(contextSession)}</div>}
+        {showStart && <section className="workspace-start" aria-labelledby="workspace-start-title">
+          <div className="workspace-start-intro">
+            <small><Icon name="terminal" size={16} /> Welcome to RunHuddle</small>
+            <h3 id="workspace-start-title">What would you like to work on?</h3>
+            <p>{startHistory.length
+              ? `RunHuddle found ${startHistory.length} saved ${startHistory.length === 1 ? "conversation" : "conversations"} on this device.`
+              : "Start with a project folder and bring your agent, conversation, and file changes together."}</p>
+            {!startHistory.length && <button className="primary" onClick={() => onLaunch([])}>Start a new session</button>}
+          </div>
+          {externalStart.length > 0 && <section className="workspace-start-external" aria-label="Sessions open elsewhere">
+            <h4>Open outside RunHuddle</h4>
+            <ul>{externalStart.map((row) => <li key={key(row)}>
+              <strong>{details[key(row)]?.name || row.title}</strong>
+              <span>{name(row.cwd)} · Open in {startupOwners?.[row.sessionID]}</span>
+            </li>)}</ul>
+            <p>Keep working there, or exit the conversation in its current app and check again to pick it up here.</p>
+            <button className="secondary" disabled={startupProbe?.check !== startupCheck}
+              onClick={() => setStartupCheck((check) => check + 1)}>
+              {startupProbe?.check !== startupCheck ? "Checking…" : "Check again"}
+            </button>
+            {startupProbe?.failed && <p role="status">Couldn’t check terminal ownership. Try again.</p>}
+          </section>}
+          <div className="workspace-start-history">
+            {checkingStartup ? <p role="status">Checking recent Codex conversations for active terminals…</p>
+              : suggestedStart ? <>
+                <h4>Suggested starting point</h4>
+                <p>{recoveredStart ? "RunHuddle no longer detects this conversation in another terminal." : suggestedNext ? "You saved a next step for this conversation." : "This is your most recently active saved conversation available to preview."}</p>
+                <div className="workspace-start-recents">
+                  {[suggestedStart, ...recentStart.filter((row) => row !== suggestedStart).slice(0, 2)].map((row) => <button key={key(row)}
+                    className={row === suggestedStart ? "workspace-start-suggested" : undefined} onClick={() => onOpen(row)}>
+                    <AgentIcon agent={row.provider.toLowerCase()} />
+                    <span><strong>{details[key(row)]?.name || row.title}</strong>
+                      <small>{name(row.cwd)} · {row.provider} · {elapsed(row.updated * 1000, +today)}</small>
+                      {row === suggestedStart && (suggestedNext || recaps?.[key(row)]?.done) &&
+                        <small className="workspace-start-recap">{suggestedNext || recaps?.[key(row)]?.done}</small>}</span>
+                    <Icon name="chevron" size={16} />
+                  </button>)}
+                </div>
+                <p className="workspace-start-detail">Nothing starts until you choose Resume.</p>
+              </> : !startHistory.length && <>
+                <p>No saved conversations found yet. Start a session in a project folder to begin.</p>
+                {needsAgentSetup && <details>
+                  <summary>Set up an agent</summary>
+                  <p>Install the Codex, Claude Code, or GitHub Copilot CLI and sign in from your terminal. Then return here and choose Start a new session.</p>
+                </details>}
+              </>}
+            <div className="workspace-start-actions">
+              <button className="secondary" onClick={() => {
+                setBrowseLibrary(true);
+                requestAnimationFrame(() => searchInput.current?.focus());
+              }}>Browse all history</button>
+              {startHistory.length > 0 && <button className="secondary" onClick={() => onLaunch([])}>Start a new session</button>}
+              <button onClick={() => setBrowseLibrary(true)}>Open dashboard</button>
+            </div>
+          </div>
+        </section>}
+        {!showStart && !allLiveSessions.length && !hasProjectFilter && !browserOpen && !drawerVisible &&
+          <button className="dashboard-preview-back" onClick={() => setBrowseLibrary(false)}>← Back to start</button>}
+        <div className="dashboard-library" hidden={showStart || liveFirst}>
         {!focusedFolder && !allLiveSessions.length && renderRecentlyClosed(recentlyClosed.slice(0, 5), false)}
         <section hidden={liveFirst || !!focusedFolder || !resume.length} className="dashboard-resume" aria-labelledby="dashboard-resume-title">
           <h3 id="dashboard-resume-title" tabIndex={-1}>Pick up where you left off</h3>
@@ -2300,6 +2428,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
         <div hidden={liveFirst || !!focusedFolder}>
           <DashboardCleanup suggestions={cleanup.filter((group) => group.sessions.length)} onOpen={onOpen} onCleanup={onCleanup} />
           {tests.length > 0 && <details className="dashboard-tests"><summary>Test sessions ({tests.length})</summary>{tests.map((row) => sessionRow(row))}</details>}
+        </div>
         </div>
       </div>
       <div id="dashboard-handoff" />
