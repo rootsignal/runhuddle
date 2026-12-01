@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { historyMessage } from "./history.mjs";
+import { fingerprint, historyMessage } from "./history.mjs";
+export { fingerprint } from "./history.mjs";
 import { transcriptPath } from "./lifecycle.mjs";
 
 const maxLine = 4 * 1024 * 1024;
@@ -43,9 +43,6 @@ export async function* transcriptLines(
   if (parts.length)
     yield { offset, nextOffset: offset, line: Buffer.concat(parts, size).toString("utf8") };
 }
-
-export const fingerprint = (line) =>
-  createHash("sha256").update(line).digest("hex").slice(0, 24);
 
 export function historyMatch(session, message, words, offset, hash) {
   const text = message.text.replace(/\s+/g, " ").trim();

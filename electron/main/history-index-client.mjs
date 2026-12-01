@@ -5,6 +5,7 @@ export function historyIndexClient(database, onUpdated) {
   let disabled = false;
   let request;
   let nextID = 0;
+  const calendarRequests = new Map();
 
   function finish(result, error) {
     if (!request) return;
@@ -20,6 +21,11 @@ export function historyIndexClient(database, onUpdated) {
     const current = worker;
     worker = undefined;
     finish(undefined, error);
+    for (const { timer, reject } of calendarRequests.values()) {
+      clearTimeout(timer);
+      reject(error ?? Error("History index closed"));
+    }
+    calendarRequests.clear();
     return current?.terminate();
   }
 
@@ -35,7 +41,13 @@ export function historyIndexClient(database, onUpdated) {
     }
     worker.on("message", (message) => {
       if (message.event === "updated") onUpdated();
-      else if (message.id === request?.id)
+      else if (calendarRequests.has(message.id)) {
+        const { timer, resolve, reject } = calendarRequests.get(message.id);
+        calendarRequests.delete(message.id);
+        clearTimeout(timer);
+        if (message.error) reject(Error(message.error));
+        else resolve(message.result);
+      } else if (message.id === request?.id)
         finish(message.result, message.error && Error(message.error));
     });
     worker.on("error", disable);
@@ -55,6 +67,19 @@ export function historyIndexClient(database, onUpdated) {
         const timer = setTimeout(() => disable(Error("History index timed out")), 12000);
         request = { id, timer, resolve, reject };
         current.postMessage({ id, sessions, query, refresh });
+      });
+    },
+    calendar(sessions, boundaries) {
+      const current = start();
+      if (!current) return Promise.reject(Error("History index unavailable"));
+      const id = ++nextID;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          calendarRequests.delete(id);
+          reject(Error("Calendar activity timed out"));
+        }, 12000);
+        calendarRequests.set(id, { timer, resolve, reject });
+        current.postMessage({ id, sessions, boundaries });
       });
     },
     cancel() {

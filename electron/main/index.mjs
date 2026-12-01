@@ -1,3 +1,5 @@
+import { taskCalendar } from "./task-calendar.mjs";
+import { createTaskReminders } from "./task-reminders.mjs";
 import { createQuickReplies } from "./quick-replies.mjs";
 import { readSessionContext } from "./session-context.mjs";
 import { turnCaptureStore } from "./turn-captures.mjs";
@@ -18,6 +20,7 @@ import {
   nativeTheme,
   nativeImage,
   Notification,
+  powerMonitor,
   powerSaveBlocker,
   shell,
   safeStorage,
@@ -119,7 +122,7 @@ let connection = "connected",
   quitting = false,
   recovering;
 let updateTerminalService = () => {};
-const terminalServiceCurrent = () => service.hello?.browserTools && service.hello?.shellPromptVersion === 2;
+const terminalServiceCurrent = () => service.hello?.browserTools && service.hello?.shellPromptVersion === 2 && service.hello?.codexScreen === true && service.hello?.recentlyClosed === true && service.hello?.codexSteering === true;
 let updatingTerminalService;
 let launchingTerminals = 0;
 let reopeningForBrowser = false;
@@ -271,6 +274,41 @@ const activeAlerts = new Map();
 let viewedTerminal = null;
 let pendingAlertSession;
 let alertRendererReady = false;
+let pendingTask;
+const pendingTaskDeliveries = new Map();
+const taskReminders = createTaskReminders({ show({ id, at, title }) {
+  const deliver = (fallback = false) => {
+    const event = { event: "task-reminder-delivered", id, at, title, fallback };
+    if (alertRendererReady && window && !window.isDestroyed() && !window.webContents.isLoadingMainFrame()) publish(event);
+    else pendingTaskDeliveries.set(id, event);
+  };
+  const open = () => {
+    if (quitting) return;
+    if (!window || window.isDestroyed()) createWindow();
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+    if (alertRendererReady && !window.webContents.isLoadingMainFrame()) publish({ event: "open-task", id });
+    else pendingTask = id;
+  };
+  if (!Notification.isSupported()) {
+    deliver(true);
+    return;
+  }
+  try {
+    const notification = new Notification({ title: "RunHuddle task reminder", body: title, icon: alertIcon });
+    notification.once("click", open);
+    notification.once("show", () => deliver());
+    notification.once("failed", () => deliver(true));
+    notification.show();
+    return () => {
+      notification.removeAllListeners();
+      notification.close();
+    };
+  } catch {
+    deliver(true);
+  }
+} });
 
 function openAlertSession(target) {
   if (!target || quitting) return;
@@ -438,7 +476,7 @@ function createWindow() {
   window.webContents.on("before-input-event", (event, input) => {
     if (recordingShortcuts || input.type !== "keyDown") return;
     const key = shortcutForInput(input, process.platform === "darwin");
-    const command = key === shortcuts.palette ? "command-palette" : key === shortcuts.terminal ? "quick-terminal" : undefined;
+    const command = key === shortcuts.palette ? "command-palette" : key === shortcuts.terminal ? "quick-terminal" : key === shortcuts.task ? "new-task" : undefined;
     if (!command) return;
     event.preventDefault();
     if (!input.isAutoRepeat) publish({ event: "dashboard-command", command });
@@ -492,6 +530,7 @@ else {
   app
     .whenReady()
     .then(async () => {
+      powerMonitor.on("resume", taskReminders.refresh);
       if (app.isPackaged && process.platform === "darwin") {
         removeLegacyHooks(process.env, (provider) => console.warn(`Could not clean up obsolete RunHuddle hooks for ${provider}.`));
       }
@@ -635,7 +674,7 @@ else {
             (row.state !== "disconnected" && (queued !== true || row.state !== "idle"))) return false;
         if (queued === true && inbox.list().some((entry) => entry.kind === "input" && sessionKey(entry) === sessionKey(row)))
           return false;
-        return codexPromptReady(await service.call("replay", { id: terminalId }));
+        return codexPromptReady(await service.call("replay", { id: terminalId, includeScreen: true }));
       });
       handle("preview-project-file", (provider, sessionID, file) => {
         const row = managed.find((session) => session.provider === provider && session.sessionID === sessionID);
@@ -663,7 +702,7 @@ else {
         ]);
         return { ...preview, context };
       });
-      async function dashboardFollowUp(row, terminalId, message, review, images, queued, suggestNextSteps) {
+      async function dashboardFollowUp(row, terminalId, message, review, images, queued, suggestNextSteps, steer = false) {
         const key = sessionKey(row);
         if (connection !== "connected" || followingUp.has(key) || (review && sentFollowUps.has(review)))
           throw Error("This session is no longer available for a follow-up.");
@@ -671,8 +710,8 @@ else {
         try {
           const result = await sendDashboardFollowUp(service, row, terminalId, message, () =>
             connection === "connected" && (!review || inbox.list().includes(review)) &&
-              (!queued || !inbox.list().some((entry) => entry.kind === "input" && sessionKey(entry) === key)),
-            images, (bytes) => nativeImage.createFromBuffer(Buffer.from(bytes)).toPNG(), queued === true, suggestNextSteps === true);
+              (!(queued || steer) || !inbox.list().some((entry) => entry.kind === "input" && sessionKey(entry) === key)),
+            images, (bytes) => nativeImage.createFromBuffer(Buffer.from(bytes)).toPNG(), queued === true, suggestNextSteps === true, steer === true);
           if (result === "waiting") return result;
           if (!review) return;
           sentFollowUps.add(review);
@@ -686,11 +725,11 @@ else {
           followingUp.delete(key);
         }
       }
-      handle("live-session-follow-up", (provider, sessionID, terminalId, message, images, queued, suggestNextSteps) => {
+      handle("live-session-follow-up", (provider, sessionID, terminalId, message, images, queued, suggestNextSteps, steer) => {
         const row = liveDashboardSession(provider, sessionID, terminalId);
-        if (!row) throw Error("This session is no longer available.");
+        if (!row || (steer === true && !service.hello?.codexSteering)) throw Error("This session is no longer available for this action.");
         const review = inbox.list().find((entry) => entry.kind === "completion" && sessionKey(entry) === sessionKey(row));
-        return dashboardFollowUp(row, terminalId, message, review, images, queued, suggestNextSteps);
+        return dashboardFollowUp(row, terminalId, message, review, images, queued, suggestNextSteps, steer);
       });
       handle("copy-inbox-reply", (id, text) => {
         if (!inbox.list().some((entry) => entry.id === id && entry.kind === "input") ||
@@ -735,6 +774,34 @@ else {
       });
       handle("copy-screenshot-path", async (id) => {
         clipboard.writeText(await screenshots.file(id));
+      });
+      handle("export-task-calendar", async (task) => {
+        const calendar = taskCalendar(task);
+        const filename = task.title.replace(/[^a-zA-Z0-9 _-]/g, "").slice(0, 100).trim() || "RunHuddle task";
+        const result = await dialog.showSaveDialog(window, {
+          title: "Add task to calendar",
+          defaultPath: filename + ".ics",
+          filters: [{ name: "Calendar event", extensions: ["ics"] }],
+        });
+        if (result.canceled || !result.filePath) return false;
+        await fs.promises.writeFile(result.filePath, calendar, "utf8");
+        return true;
+      });
+      handle("sync-task-reminders", (rows) => {
+        if (!Array.isArray(rows) || rows.some((row) => !row || typeof row.id !== "string" || row.id.length > 80 ||
+          typeof row.title !== "string" || !row.title.trim() || row.title.length > 240 ||
+          !Number.isSafeInteger(row.at) || row.at <= 0 || typeof row.delivered !== "boolean"))
+          throw Error("Invalid task reminders.");
+        if (pendingTask && alertRendererReady) {
+          const id = pendingTask;
+          pendingTask = undefined;
+          publish({ event: "open-task", id });
+        }
+        if (alertRendererReady) {
+          taskReminders.update(rows);
+          for (const event of pendingTaskDeliveries.values()) publish(event);
+          pendingTaskDeliveries.clear();
+        }
       });
       handle("snapshot", async () => {
         const terminals =
@@ -866,6 +933,18 @@ else {
       handle("cancel-recap", (provider, sessionID) => {
         if (recapRequest?.key === provider + ":" + sessionID)
           recapRequest.controller.abort();
+      });
+      handle("calendar-activity", (boundaries) => {
+        if (!Array.isArray(boundaries) || ![8, 29, 36, 43].includes(boundaries.length) || boundaries.some((at, i) =>
+          !Number.isSafeInteger(at) || Math.abs(at) > 8.64e15 ||
+          (i > 0 && (at - boundaries[i - 1] < 22 * 3600000 || at - boundaries[i - 1] > 26 * 3600000))))
+          throw Error("Choose a valid calendar range.");
+        const hiddenProjects = new Set(hidden.projects);
+        const hiddenSessions = new Set(hidden.sessions);
+        const sessions = managed.filter((row) => hasHistory(row) && !row.guardianReview &&
+          !hiddenProjects.has(row.cwd) && !hiddenSessions.has(sessionKey(row))).map(historySource);
+        historyIndex.sync(sessions, false);
+        return historyIndex.calendar(sessions, boundaries);
       });
       handle("history-search", async (query, folder, scope, refresh) => {
         stopHistorySearch();
@@ -1296,6 +1375,10 @@ else {
             submenu: [
               dashboardItem("new-session", "New Session…", "CmdOrCtrl+N"),
               dashboardItem("quick-terminal", "Quick Terminal", shortcuts.terminal),
+              dashboardItem("today", "Today"),
+              dashboardItem("calendar", "Calendar"),
+              dashboardItem("tasks", "Tasks"),
+              dashboardItem("new-task", "New Task…", shortcuts.task),
               dashboardItem("keyboard-shortcuts", "Keyboard Shortcuts…"),
               dashboardItem("projects", "Browse Projects"),
               dashboardItem("recent", "Recent Sessions"),
@@ -1462,6 +1545,8 @@ else {
   app.on("window-all-closed", () => app.quit());
   app.on("before-quit", () => {
     quitting = true;
+    if (app.isReady()) powerMonitor.removeListener("resume", taskReminders.refresh);
+    taskReminders.close();
     syncKeepAwake();
     browserAgent.close();
     screenshots.stop();

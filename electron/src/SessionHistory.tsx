@@ -60,9 +60,13 @@ export function SessionHistory({
     };
   }, [session.provider, session.sessionID, revision, anchor]);
   useEffect(() => {
-    if (!loading && anchor && matched.current) {
-      matched.current.scrollIntoView({ block: "center" });
-      matched.current.focus({ preventScroll: true });
+    const message = matched.current;
+    const panel = history.current;
+    if (!loading && anchor && message && panel) {
+      const row = message.getBoundingClientRect();
+      const viewport = panel.getBoundingClientRect();
+      panel.scrollTop += row.top - viewport.top - (viewport.height - row.height) / 2;
+      message.focus({ preventScroll: true });
     }
   }, [messages, loading, anchor]);
   useEffect(() => {

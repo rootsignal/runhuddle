@@ -25,24 +25,40 @@ async function readTerminalScreen(replay, codex = false) {
       offset = size.offset;
     }
     await new Promise((done) => term.write(replay.data.slice(offset), done));
-    const buffer = term.buffer.active;
-    const lines = Array.from({ length: term.rows }, (_, i) =>
-      buffer.getLine(buffer.baseY + i)?.translateToString(true).trim() ?? "").filter(Boolean);
-    return { lines, bracketedPaste: term.modes.bracketedPasteMode };
+    return terminalScreen(term);
   } finally {
     term.dispose();
   }
 }
 
+export function terminalScreen(term) {
+  const buffer = term.buffer.active;
+  const lines = Array.from({ length: term.rows }, (_, i) =>
+    buffer.getLine(buffer.baseY + i)?.translateToString(true).trim() ?? "").filter(Boolean);
+  const cursorLine = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true).trim();
+  return { lines, cursorLine, bracketedPaste: term.modes.bracketedPasteMode };
+}
+
 export async function codexPromptReady(replay) {
   if (!replay?.data || process.platform === "win32") return false;
-  const screen = await readTerminalScreen(replay, true);
+  const screen = replay.screen ?? await readTerminalScreen(replay, true);
   if (!screen?.bracketedPaste) return false;
   const footer = screen.lines.slice(-8);
   return footer.some((line) => /^›\s+Ask Codex to do anything$/.test(line)) &&
     /[?] for shortcuts/i.test(footer.at(-1) ?? "") &&
     !conversationLocked.test(screen.lines.join(" ")) &&
-    !footer.some((line) => /esc to interrupt|^permission (?:required|requested)\b|background terminal running/i.test(line));
+    !footer.some((line) => /esc to interrupt|^permission (?:required|requested)\b/i.test(line));
+}
+
+export function codexWorkingPrompt(screen) {
+  if (!screen?.bracketedPaste || !/^›\s+Ask Codex to do anything$/.test(screen.cursorLine ?? "")) return false;
+  const footer = screen.lines.slice(-8);
+  const prompt = footer.findLastIndex((line) => /^›\s/.test(line));
+  return prompt > 0 && /^›\s+Ask Codex to do anything$/.test(footer[prompt]) &&
+    /[?] for shortcuts/i.test(footer.at(-1) ?? "") &&
+    footer.slice(0, prompt).some((line) => /esc to interrupt/i.test(line)) &&
+    !conversationLocked.test(screen.lines.join(" ")) &&
+    !footer.some((line) => /^permission (?:required|requested)\b/i.test(line));
 }
 
 export const screenshotReferences = /\n\nScreenshots to inspect:\n(?:- "[^"\r\n]*[\\/]runhuddle-screenshots-[^"\r\n]+[\\/]screenshot-\d+\.png"(?:\n|$))+$/;
@@ -56,7 +72,7 @@ export function stripDashboardNextSteps(text) {
   return instruction.endsWith(suffix) ? instruction.slice(0, -suffix.length) + screenshots : text;
 }
 
-export async function sendDashboardFollowUp(service, entry, terminalId, message, stillCurrent, images = [], toPng, queued = false, suggestNextSteps = false) {
+export async function sendDashboardFollowUp(service, entry, terminalId, message, stillCurrent, images = [], toPng, queued = false, suggestNextSteps = false, steer = false) {
   const text = typeof message === "string" ? message.replace(/\r\n/g, "\n").trim() : "";
   if (!Array.isArray(images) || images.length > 8 ||
       images.some((image) => !(image instanceof ArrayBuffer) || !image.byteLength || image.byteLength > 10 * 1024 * 1024))
@@ -72,15 +88,19 @@ export async function sendDashboardFollowUp(service, entry, terminalId, message,
   if (!terminals.some((row) => row.id === terminalId && !row.exited &&
       row.agent === entry.provider.toLowerCase() && row.sessionID === entry.sessionID)) throw Error(target);
 
-  const replay = await service.call("replay", { id: terminalId });
-  const pasteMode = [...replay.data.matchAll(/\x1b\[\?[\d;]*\b2004(?:;\d+)*([hl])/g)].at(-1)?.[1];
-  const recentOutput = replay.data.slice(-12000);
-  const screen = await readTerminalScreen(replay, entry.provider === "Codex");
-  const locked = conversationLocked.test(screen ? screen.lines.join(" ") : recentOutput);
-  const acceptsPaste = screen?.bracketedPaste ?? (pasteMode === "h");
-  if (!acceptsPaste || locked) {
-    if (queued) return "waiting";
-    throw Error("Open the session to continue. Its terminal is not accepting dashboard messages.");
+  if (steer && (queued || entry.provider !== "Codex" || process.platform === "win32"))
+    throw Error("Send now is unavailable for this session.");
+  if (!steer) {
+    const replay = await service.call("replay", { id: terminalId, includeScreen: true });
+    const pasteMode = [...replay.data.matchAll(/\x1b\[\?[\d;]*\b2004(?:;\d+)*([hl])/g)].at(-1)?.[1];
+    const recentOutput = replay.data.slice(-12000);
+    const screen = replay.screen ?? await readTerminalScreen(replay, entry.provider === "Codex");
+    const locked = conversationLocked.test(screen ? screen.lines.join(" ") : recentOutput);
+    const acceptsPaste = screen?.bracketedPaste ?? (pasteMode === "h");
+    if (!acceptsPaste || locked) {
+      if (queued) return "waiting";
+      throw Error("Open the session to continue. Its terminal is not accepting dashboard messages.");
+    }
   }
 
   let directory;
@@ -103,9 +123,20 @@ export async function sendDashboardFollowUp(service, entry, terminalId, message,
     }
     let current = currentRow(await service.call("sessions"));
     const state = current?.state;
+    if (steer) {
+      if (state !== "working" || !stillCurrent())
+        throw Error("Send now is unavailable. Your draft is ready to send or queue.");
+      const data = "\x1b[200~" + messageToPaste + "\x1b[201~\r";
+      writeStarted = true;
+      if (!await service.call("steer-codex", { id: terminalId, data })) {
+        writeStarted = false;
+        throw Error("Codex’s terminal prompt changed or is busy. Your draft is ready to retry or queue.");
+      }
+      return;
+    }
     if (queued || (current?.provider === "Codex" && state === "disconnected")) {
       const ready = current?.provider === "Codex" && (state === "idle" || state === "disconnected") &&
-        await codexPromptReady(await service.call("replay", { id: terminalId }));
+        await codexPromptReady(await service.call("replay", { id: terminalId, includeScreen: true }));
       if (ready) {
         current = currentRow(await service.call("sessions"));
         if (current?.state === "disconnected") current = { ...current, state: "idle" };

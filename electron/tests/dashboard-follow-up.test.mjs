@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { screenshotReferences, sendDashboardFollowUp, stripDashboardNextSteps } from "../main/dashboard-follow-up.mjs";
+import { codexWorkingPrompt, screenshotReferences, sendDashboardFollowUp, stripDashboardNextSteps } from "../main/dashboard-follow-up.mjs";
 
 const entry = { provider: "Codex", sessionID: "conversation-1" };
 const terminalId = "terminal-1";
@@ -146,7 +146,7 @@ test("queued follow-up requires an empty Codex prompt even when the session repo
     assert.equal(await send(), "waiting");
     assert.deepEqual(writes, []);
   }
-  show(prompt);
+  show("1 background terminal running · /ps to view · /stop to close\r\n" + prompt);
   await send();
   assert.equal(writes.length, 1);
   const screenshot = writes[0].data.match(/^- "([^"]+)"\x1b\[201~\r$/m)?.[1];
@@ -157,4 +157,42 @@ test("queued follow-up requires an empty Codex prompt even when the session repo
   } finally {
     await fs.rm(path.dirname(screenshot), { recursive: true, force: true });
   }
+});
+
+test("queued follow-up uses the live screen after the prompt text rolls out of replay", { skip: process.platform === "win32" }, async () => {
+  const replay = { cols: 100, rows: 30, data: "3 background terminals running" };
+  const { service, writes } = fixture({ replay });
+  const send = () => sendDashboardFollowUp(service, entry, terminalId, "Continue.", () => true, [], undefined, true);
+  assert.equal(await send(), "waiting");
+  replay.screen = { bracketedPaste: true, lines: ["› unsent input", "? for shortcuts"] };
+  assert.equal(await send(), "waiting");
+  replay.screen.lines[0] = "› Ask Codex to do anything";
+  await send();
+  assert.deepEqual(writes, [{ id: terminalId, data: "\x1b[200~Continue.\x1b[201~\r" }]);
+});
+
+test("working Codex steering requires an empty composer and never falls back to a terminal write", { skip: process.platform === "win32" }, async () => {
+  const prompt = "› Ask Codex to do anything";
+  const screen = { bracketedPaste: true, cursorLine: prompt,
+    lines: ["• Working (3s • esc to interrupt)", prompt, "← for agents · ? for shortcuts"] };
+  assert.equal(codexWorkingPrompt(screen), true);
+  assert.equal(codexWorkingPrompt({ ...screen, cursorLine: "› unsent draft" }), false);
+  assert.equal(codexWorkingPrompt({ ...screen, lines: [prompt, "? for shortcuts"] }), false);
+  assert.equal(codexWorkingPrompt({ ...screen, lines: [...screen.lines.slice(0, 2), "Permission required", "? for shortcuts"] }), false);
+
+  const { service, writes } = fixture({ sessions: [{ ...idle, state: "working" }] });
+  const call = service.call.bind(service);
+  const steers = [];
+  let ready = false;
+  service.call = async (method, payload) => {
+    if (method !== "steer-codex") return call(method, payload);
+    steers.push(payload);
+    return ready;
+  };
+  const send = () => sendDashboardFollowUp(service, entry, terminalId, "Use staging.", () => true, [], undefined, false, false, true);
+  await assert.rejects(send(), /draft is ready to retry or queue/);
+  ready = true;
+  await send();
+  assert.deepEqual(steers, Array.from({ length: 2 }, () => ({ id: terminalId, data: "\x1b[200~Use staging.\x1b[201~\r" })));
+  assert.deepEqual(writes, []);
 });

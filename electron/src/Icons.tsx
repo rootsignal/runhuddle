@@ -7,6 +7,8 @@ export function Icon({
     | "notes"
     | "inbox"
     | "history"
+    | "calendar"
+    | "sun"
     | "refresh"
     | "branch"
     | "changes"
@@ -41,6 +43,8 @@ export function Icon({
     browser: <><rect x="2.5" y="4" width="19" height="16" rx="2.5" /><path d="M3 9h18m-14-2h.1m3 0h.1" /></>,
     branch: <><circle cx="7" cy="5" r="2" /><circle cx="7" cy="19" r="2" /><circle cx="17" cy="7" r="2" /><path d="M7 7v10m10-8c0 5-4 6-10 6" /></>,
     refresh: <path d="M20 5v5h-5m4.4 0a7.5 7.5 0 1 0 .2 4.6" />,
+    sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></>,
+    calendar: <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M7 3v4m10-4v4M3 10h18" /></>,
     history: <path d="M3 4v5h5M3.8 9A8 8 0 1 1 4 16m8-8v4l3 2" />,
     inbox: <path d="M3 13l3-7h12l3 7v6H3Zm0 0h5l2 3h4l2-3h5" />,
     notes: (

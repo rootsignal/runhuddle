@@ -1,6 +1,9 @@
 const { contextBridge, ipcRenderer } = require("electron");
 const invoke = (method, ...args) => ipcRenderer.invoke(method, ...args);
 contextBridge.exposeInMainWorld("runhuddle", {
+  calendarActivity: (boundaries) => invoke("calendar-activity", boundaries),
+  exportTaskCalendar: (task) => invoke("export-task-calendar", task),
+  syncTaskReminders: (rows) => invoke("sync-task-reminders", rows),
   keyboardShortcuts: () => invoke("keyboard-shortcuts"),
   recordKeyboardShortcuts: (recording) => invoke("record-keyboard-shortcuts", recording),
   saveKeyboardShortcuts: (value) => invoke("save-keyboard-shortcuts", value),
@@ -63,8 +66,8 @@ contextBridge.exposeInMainWorld("runhuddle", {
   suggestQuickReplies: (provider, id, terminalId, instruction, answer) =>
     invoke("suggest-quick-replies", provider, id, terminalId, instruction, answer),
   liveSessionPreview: (provider, id, terminalId) => invoke("live-session-preview", provider, id, terminalId),
-  liveSessionFollowUp: (provider, id, terminalId, message, screenshots, queued, suggestNextSteps) =>
-    invoke("live-session-follow-up", provider, id, terminalId, message, screenshots, queued, suggestNextSteps),
+  liveSessionFollowUp: (provider, id, terminalId, message, screenshots, queued, suggestNextSteps, steer) =>
+    invoke("live-session-follow-up", provider, id, terminalId, message, screenshots, queued, suggestNextSteps, steer),
   screenshotDraft: (id) => invoke("screenshot-draft", id),
   copyInboxReply: (id, text) => invoke("copy-inbox-reply", id, text),
   inboxPreview: (id) => invoke("inbox-preview", id),

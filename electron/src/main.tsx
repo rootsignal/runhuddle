@@ -1,4 +1,7 @@
 import { DashboardNotes } from "./DashboardNotes";
+import { Today, type FocusAction, type FocusItem } from "./Today";
+import { WorkCalendar } from "./WorkCalendar";
+import { Tasks, type Task } from "./Tasks";
 import { CommandPalette, KeyboardShortcutSettings, QuickTerminal, bindingForEvent, bindingText, defaultBindings } from "./KeyboardTools";
 import type { AppCommand, DashboardRequest } from "./types";
 import { RenameSession } from "./RenameSession";
@@ -63,6 +66,10 @@ function readSetting<T>(key: string, fallback: T): T {
     return fallback;
   }
 }
+function localDay() {
+  const now = new Date();
+  return [now.getFullYear(), now.getMonth() + 1, now.getDate()].join("-");
+}
 function App() {
   const [customAccentOpen, setCustomAccentOpen] = useState(false);
   const [dashboardNotes, setDashboardNotes] = useState<{ folder: string }>();
@@ -70,7 +77,45 @@ function App() {
   const [openAlert, setOpenAlert] = useState<SessionAlertTarget>();
   const [showHiddenHistory, setShowHiddenHistory] = useState(false);
   const [dashboardCommand, setDashboardCommand] = useState<DashboardRequest>();
-  const [keyboardTool, setKeyboardTool] = useState<"command-palette" | "quick-terminal" | "keyboard-shortcuts" | "mcp-settings">();
+  const [dailyFocus, setDailyFocus] = useState(() => readSetting<FocusItem[]>("todayFocus", []));
+  function saveFocus(items: FocusItem[]) {
+    localStorage.setItem("todayFocus", JSON.stringify(items));
+    setDailyFocus(items);
+  }
+  const focusAction: FocusAction = (item) => {
+    const included = dailyFocus.some((row) => row.kind === item.kind && row.id === item.id);
+    const full = dailyFocus.length >= 3;
+    return {
+      label: included ? "Remove from focus" : full ? "Focus list full" : "Add to focus",
+      disabled: !included && full,
+      toggle: () => {
+        if (included) saveFocus(dailyFocus.filter((row) => row.kind !== item.kind || row.id !== item.id));
+        else if (!full) saveFocus([...dailyFocus, item]);
+      },
+    };
+  };
+  const [openTodayDaily, setOpenTodayDaily] = useState(() => readSetting("openTodayDaily", false));
+  const suppressDailyTodayUntil = useRef(0);
+  function prioritizeNotification() {
+    suppressDailyTodayUntil.current = Date.now() + 750;
+  }
+  const [tasks, setTasks] = useState(() => readSetting<Task[]>("runhuddleTasks", []));
+  const tasksRef = useRef(tasks);
+  const [taskDraft, setTaskDraft] = useState<Task>();
+  const [selectedTask, setSelectedTask] = useState<string>();
+  const [taskNotice, setTaskNotice] = useState<{ id: string; title: string }>();
+  function saveTasks(next: Task[]) {
+    localStorage.setItem("runhuddleTasks", JSON.stringify(next));
+    tasksRef.current = next;
+    setTasks(next);
+  }
+  function openTask(id: string, fromCalendar = false) {
+    if (!tasksRef.current.some((task) => task.id === id)) return;
+    setSelectedTask(id);
+    setTaskNotice((notice) => notice?.id === id ? undefined : notice);
+    setKeyboardTool(fromCalendar ? "calendar-task" : "tasks");
+  }
+  const [keyboardTool, setKeyboardTool] = useState<"command-palette" | "quick-terminal" | "keyboard-shortcuts" | "mcp-settings" | "tasks" | "new-task" | "calendar" | "calendar-task" | "today">();
   const [keyboardBindings, setKeyboardBindings] = useState(defaultBindings);
   const [dashboardFolder, setDashboardFolder] = useState("");
   const [quickTerminalID, setQuickTerminalID] = useState(() => localStorage.getItem("quickTerminalID") || "");
@@ -93,8 +138,12 @@ function App() {
       else setAppearanceOpen(true);
       return;
     }
+    if (action === "tasks" || action === "new-task") {
+      setSelectedTask(undefined);
+      setTaskDraft(undefined);
+    }
     if (typeof action === "string" &&
-        (action === "command-palette" || action === "quick-terminal" || action === "keyboard-shortcuts" || action === "mcp-settings")) {
+        (action === "command-palette" || action === "quick-terminal" || action === "keyboard-shortcuts" || action === "mcp-settings" || action === "tasks" || action === "new-task" || action === "calendar" || action === "today")) {
       setKeyboardTool((previous) => previous === action ? undefined : action);
       return;
     }
@@ -107,11 +156,17 @@ function App() {
       if (keyboardTool === "keyboard-shortcuts" || event.isComposing) return;
       const shortcut = bindingForEvent(event);
       const tool = shortcut === keyboardBindings.palette ? "command-palette"
-        : shortcut === keyboardBindings.terminal ? "quick-terminal" : undefined;
+        : shortcut === keyboardBindings.terminal ? "quick-terminal" : shortcut === keyboardBindings.task ? "new-task" : undefined;
       if (!tool) return;
       event.preventDefault();
       event.stopPropagation();
-      if (!event.repeat) setKeyboardTool((old) => old === tool ? undefined : tool);
+      if (!event.repeat) {
+        if (tool === "new-task") {
+          setSelectedTask(undefined);
+          setTaskDraft(undefined);
+        }
+        setKeyboardTool((old) => old === tool ? undefined : tool);
+      }
     }
     window.addEventListener("keydown", keyboardShortcut, true);
     return () => window.removeEventListener("keydown", keyboardShortcut, true);
@@ -163,6 +218,47 @@ function App() {
     document.documentElement.dataset.appTheme = snapshot.appTheme || "system";
   }, [accent, snapshot.appTheme]);
   const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    localStorage.setItem("openTodayDaily", JSON.stringify(openTodayDaily));
+    if (openTodayDaily && keyboardTool === "today") localStorage.setItem("lastTodayVisit", localDay());
+  }, [openTodayDaily, keyboardTool]);
+  useEffect(() => {
+    if (!loaded || !openTodayDaily) return;
+    let timer: ReturnType<typeof setTimeout>;
+    function checkFirstVisit() {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!document.hasFocus() || document.visibilityState !== "visible" ||
+            Date.now() < suppressDailyTodayUntil.current) return;
+        const day = localDay();
+        if (localStorage.getItem("lastTodayVisit") === day) return;
+        const overlay = document.querySelector("dialog[open]:not(.projects-dashboard)");
+        if (overlay && overlay.getAttribute("aria-label") !== "Today") return;
+        localStorage.setItem("lastTodayVisit", day);
+        if (!overlay) setKeyboardTool((tool) => tool ?? "today");
+      }, 150);
+    }
+    function onVisibility() {
+      if (document.visibilityState === "visible") checkFirstVisit();
+    }
+    window.addEventListener("focus", checkFirstVisit);
+    document.addEventListener("visibilitychange", onVisibility);
+    checkFirstVisit();
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", checkFirstVisit);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [loaded, openTodayDaily]);
+  useEffect(() => {
+    if (!loaded) return;
+    const reminders = tasks.flatMap((task) => {
+      const at = task.remindAt ? Date.parse(task.remindAt) : NaN;
+      return !task.completed && Number.isFinite(at)
+        ? [{ id: task.id, title: task.title, at, delivered: task.notifiedAt === at }] : [];
+    });
+    void window.runhuddle.syncTaskReminders(reminders).catch((reason) => setError(String(reason)));
+  }, [loaded, tasks]);
   const [connection, setConnection] = useState("connected");
   const [error, setError] = useState("");
   const [appearance, setAppearance] = useState(loadAppearance);
@@ -182,13 +278,25 @@ function App() {
       .snapshot()
       .then((data) => {
         setSnapshot(data);
-        if (data.openAlert) setOpenAlert(data.openAlert);
+        if (data.openAlert) { prioritizeNotification(); setOpenAlert(data.openAlert); }
         setConnection(data.connection || "connected");
         setLoaded(true);
       })
       .catch((e) => setError(String(e)));
     return window.runhuddle.onEvent((event) => {
       if (event.event === "dashboard-command") runAppCommand(event.command);
+      if (event.event === "open-task") { prioritizeNotification(); openTask(event.id); }
+      if (event.event === "task-reminder-delivered") {
+        const task = tasksRef.current.find((row) => row.id === event.id);
+        if (task?.remindAt && !task.completed && Date.parse(task.remindAt) === event.at) {
+          if (event.fallback) setTaskNotice({ id: event.id, title: event.title });
+          try {
+            saveTasks(tasksRef.current.map((row) => row.id === event.id ? { ...row, notifiedAt: event.at } : row));
+          } catch {
+            setTaskNotice({ id: event.id, title: event.title });
+          }
+        }
+      }
       if (event.event === "terminals") {
         setSnapshot((previous) => ({
           ...previous,
@@ -218,7 +326,7 @@ function App() {
       if (event.event === "custom-app-accent") setCustomAccentOpen(true);
       if (event.event === "getting-started") setShowGuide(true);
       if (event.event === "error") setError(event.message);
-      if (event.event === "open-alert-session") setOpenAlert(event.target);
+      if (event.event === "open-alert-session") { prioritizeNotification(); setOpenAlert(event.target); }
     });
   }, []);
   const hiddenHistory = snapshot.hidden ?? emptyHiddenHistory;
@@ -407,6 +515,22 @@ function App() {
           keepAwakeActive={Boolean(snapshot.keepAwakeActive)} open={loaded} menuCommand={dashboardCommand}
           onProjectContext={setDashboardFolder} paletteShortcut={bindingText(keyboardBindings.palette)}
           onCommandPalette={() => runAppCommand("command-palette")}
+          onTasks={() => runAppCommand("tasks")}
+          onCalendar={() => runAppCommand("calendar")}
+          onToday={() => runAppCommand("today")}
+          focusAction={focusAction}
+          onLeaveCalendar={() => setKeyboardTool((tool) => tool === "calendar" ? undefined : tool)}
+          onCreateTask={(row, subject, description, replyAnchor) => {
+            setSelectedTask(undefined);
+            setTaskDraft({ id: crypto.randomUUID(), title: subject.slice(0, 240), description,
+              folder: row.cwd, session: key(row), replyAnchor });
+            setKeyboardTool("new-task");
+          }}
+          taskReminder={taskNotice && <div className="task-reminder-toast" role="status">
+          <span>{taskNotice.title}</span>
+          <button type="button" onClick={() => openTask(taskNotice.id)}>Open task</button>
+          <button type="button" aria-label="Dismiss task reminder" onClick={() => setTaskNotice(undefined)}>×</button>
+        </div>}
           onManageHidden={() => setShowHiddenHistory(true)}
           onRecordOpened={recordSessionOpened}
           onNotes={(folder) => setDashboardNotes({ folder })}
@@ -474,6 +598,78 @@ function App() {
             setDashboardNotes(undefined);
             runAppCommand({ command: "open-session", session: key(row), notification: true });
             return true;
+          }} />}
+        {keyboardTool === "today" && <Today tasks={tasks} focus={dailyFocus}
+          onFocusChange={saveFocus}
+          onSaveCheckpoints={(notes) => {
+            const taskNotes = new Map(notes.filter(({ item }) => item.kind === "task").map(({ item, note }) => [item.id, note]));
+            const sessionNotes = notes.filter(({ item }) => item.kind === "session");
+            if (taskNotes.size) saveTasks(tasksRef.current.map((task) => taskNotes.has(task.id)
+              ? { ...task, checkpoint: taskNotes.get(task.id) } : task));
+            if (sessionNotes.length) setSessionDetails((previous) => ({
+              ...previous,
+              ...Object.fromEntries(sessionNotes.map(({ item, note }) =>
+                [item.id, { name: previous[item.id]?.name ?? "", next: note }])),
+            }));
+          }}
+          sessions={visibleSessions.filter((row) => !row.guardianReview)}
+          inbox={namedInbox} nextSteps={sessionDetails} connected={connection === "connected"}
+          openDaily={openTodayDaily} onOpenDaily={setOpenTodayDaily}
+          onClose={() => setKeyboardTool(undefined)} onTask={openTask}
+          onNewTask={() => runAppCommand("new-task")} onCalendar={() => runAppCommand("calendar")}
+          onSession={(row) => runAppCommand({ command: "open-session", session: key(row), notification: true })}
+          onReview={(id) => window.runhuddle.inboxAction(id, "dismiss")}
+          onResume={(row) => resumeSession(row.provider, row.sessionID)} />}
+        {(keyboardTool === "calendar" || keyboardTool === "calendar-task") && <WorkCalendar tasks={tasks} focusAction={focusAction}
+          onClose={() => setKeyboardTool(undefined)} onTask={(id) => openTask(id, true)}
+          onNewTask={(remindAt) => {
+            setSelectedTask(undefined);
+            setTaskDraft({ id: crypto.randomUUID(), title: "", remindAt });
+            setKeyboardTool("calendar-task");
+          }}
+          onComplete={(id, completed) => {
+            const current = tasksRef.current;
+            if (!current.some((task) => task.id === id && !!task.completed !== completed)) return false;
+            try {
+              saveTasks(current.map((task) => task.id === id ? { ...task, completed } : task));
+              if (completed) setTaskNotice((notice) => notice?.id === id ? undefined : notice);
+              return true;
+            } catch {
+              return false;
+            }
+          }}
+          onReschedule={(id, expected, remindAt, notifiedAt) => {
+            const current = tasksRef.current;
+            if (!current.some((task) => task.id === id && !task.completed && task.remindAt === expected)) return false;
+            try {
+              saveTasks(current.map((task) => task.id === id ? { ...task, remindAt, notifiedAt } : task));
+              return true;
+            } catch {
+              return false;
+            }
+          }}
+          onActivity={(row) => setDashboardCommand({ command: "open-session", session: key(row), anchor: row.anchor, fromCalendar: true })} />}
+        {(keyboardTool === "tasks" || keyboardTool === "new-task" || keyboardTool === "calendar-task") && <Tasks
+          key={keyboardTool + (keyboardTool === "new-task" ? taskDraft?.id ?? "" : selectedTask ?? taskDraft?.id ?? "")}
+          selectedTask={keyboardTool === "new-task" || (keyboardTool === "calendar-task" && !selectedTask)
+            ? taskDraft : tasks.find((task) => task.id === selectedTask)}
+          capture={keyboardTool === "new-task" || (keyboardTool === "calendar-task" && !selectedTask)}
+          focusAction={focusAction}
+          returnToCalendar={keyboardTool === "calendar-task" && !!selectedTask} tasks={tasks} projects={projects}
+          sessions={visibleSessions.filter((row) => !row.guardianReview)}
+          onClose={() => {
+            if (keyboardTool === "calendar-task") {
+              setTaskDraft(undefined);
+              setSelectedTask(undefined);
+              setKeyboardTool("calendar");
+            } else setKeyboardTool(undefined);
+          }}
+          onOpenSession={(row, anchor) => runAppCommand({ command: "open-session", session: key(row), notification: true, anchor })}
+          onSave={(task) => {
+            const current = tasksRef.current;
+            const previous = current.find((row) => row.id === task.id);
+            const saved = { ...task, notifiedAt: previous?.remindAt === task.remindAt ? previous?.notifiedAt : undefined };
+            saveTasks(previous ? current.map((row) => row.id === task.id ? saved : row) : [saved, ...current]);
           }} />}
         {keyboardTool === "command-palette" && <CommandPalette bindings={keyboardBindings}
           projects={projects} sessions={visibleSessions.filter((row) => !row.guardianReview)}

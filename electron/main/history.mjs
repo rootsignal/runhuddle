@@ -1,4 +1,5 @@
 import { screenshotReferences, stripDashboardNextSteps } from "./dashboard-follow-up.mjs";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { transcriptPath } from "./lifecycle.mjs";
 const text = (content) =>
@@ -63,12 +64,20 @@ export function historyMessage(agent, line) {
     return { role, text: role === "user" ? stripDashboardNextSteps(body) : body, time: e.timestamp || "", fallback };
 }
 
-export function parseHistory(agent, source) {
+export const fingerprint = (line) =>
+  createHash("sha256").update(line).digest("hex").slice(0, 24);
+
+export function parseHistory(agent, source, startOffset) {
+  let offset = startOffset;
   const messages = [];
   const fallback = [];
   for (const line of source.split("\n")) {
+    const lineOffset = offset;
+    if (offset !== undefined) offset += Buffer.byteLength(line) + 1;
     const message = historyMessage(agent, line);
     if (!message) continue;
+    if (lineOffset !== undefined && message.role === "assistant")
+      message.anchor = { offset: lineOffset, fingerprint: fingerprint(line), textOffset: 0 };
     const { fallback: secondary, ...row } = message;
     (secondary ? fallback : messages).push(row);
   }
@@ -87,10 +96,12 @@ async function transcriptTail(session, maxBytes = transcriptTailBytes) {
     const stat = await handle.stat();
     const length = Math.min(stat.size, maxBytes);
     const buffer = Buffer.alloc(length);
-    await handle.read(buffer, 0, length, stat.size - length);
+    const { bytesRead } = await handle.read(buffer, 0, length, stat.size - length);
     const truncated = stat.size > length;
-    const source = buffer.toString("utf8");
-    return { source: truncated ? source.slice(source.indexOf("\n") + 1) : source, truncated };
+    const content = buffer.subarray(0, bytesRead);
+    const firstNewline = truncated ? content.indexOf(10) : -1;
+    const start = truncated && firstNewline < 0 ? bytesRead : firstNewline + 1;
+    return { source: content.subarray(start).toString("utf8"), offset: stat.size - length + start, truncated };
   } catch (e) {
     if (e.code === "ENOENT") return { source: "", truncated: false, unavailable: true };
     throw e;
@@ -169,7 +180,8 @@ function previewTurn(messages, turnStart, end) {
   const instruction = screenshots
     ? rawInstruction.replace(screenshotReferences, "").replace(imageTags, "").replace(/\[Image #\d+\]\s*/gi, "").trim()
     : rawInstruction.trim();
-  const answer = messages.slice(turnStart + 1, end).findLast((message) => message.role === "assistant")?.text.trim();
+  const reply = messages.slice(turnStart + 1, end).findLast((message) => message.role === "assistant");
+  const answer = reply?.text.trim();
   const opening = answer?.split(/\n[ \t]*\n/, 1)[0].replace(/\s+/g, " ");
   const clip = (text, limit) => text && (text.length > limit ? text.slice(0, limit - 1).trimEnd() + "…" : text);
   return {
@@ -178,6 +190,7 @@ function previewTurn(messages, turnStart, end) {
     instructionAt: Date.parse(messages[turnStart]?.time || "") || undefined,
     update: clip(opening, 280),
     answer: answer?.slice(0, 12000),
+    replyAnchor: reply?.anchor,
     truncated: (answer?.length ?? 0) > 12000,
   };
 }
@@ -185,7 +198,7 @@ function previewTurn(messages, turnStart, end) {
 export async function readAttentionPreview(session, kind, includeTurns = false) {
   const agent = session.provider.toLowerCase();
   let tail = await transcriptTail(session);
-  let messages = parseHistory(agent, tail.source);
+  let messages = parseHistory(agent, tail.source, tail.offset);
   const turnStarts = () => messages.flatMap((message, index) => message.role === "user" ? [index] : []).slice(-5);
   let starts = turnStarts();
   // Large Codex tool results can push the active instruction and recent turns
@@ -195,7 +208,7 @@ export async function readAttentionPreview(session, kind, includeTurns = false) 
     for (const multiplier of [4, 8]) {
       if (!tail.truncated || starts.length >= (includeTurns ? 5 : 1)) break;
       tail = await transcriptTail(session, multiplier * transcriptTailBytes);
-      messages = parseHistory(agent, tail.source);
+      messages = parseHistory(agent, tail.source, tail.offset);
       starts = turnStarts();
     }
   }
