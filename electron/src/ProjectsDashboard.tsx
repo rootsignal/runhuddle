@@ -1453,7 +1453,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
     }
     const duplicate = (row: Session) => (titleCounts.get(recentTitle(row)) ?? 0) > 1;
     return <>
-      <input type="search" ref={recentSearch} aria-label="Filter recent sessions" placeholder="Filter by session, project, or agent"
+      <input type="search" ref={recentSearch} aria-label="Filter recent sessions" placeholder="Search recent sessions and messages"
         value={recentQuery} onChange={(event) => {
           setRecentQuery(event.currentTarget.value);
           if (recentList.current) recentList.current.scrollTop = 0;
@@ -1472,7 +1472,9 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
           {rows.map((row) => pickerSession(row, group, duplicate(row)))}
         </section> : null;
       })}
-      {!closed.length && !recentLive.length && !saved.length && <p>{filter.length ? "No matching sessions." : "No recent sessions."}</p>}
+      {!closed.length && !recentLive.length && !saved.length && recentQuery.trim().length < 2 &&
+        <p>{filter.length ? "No matching sessions." : "No recent sessions."}</p>}
+      {pickerOpen && <ConversationSearch query={recentQuery} scope="all" detailed sessionNames={details} onOpen={onEvidence} />}
       </div>
     </>;
   }
@@ -1522,7 +1524,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
               </button>
             ))}
           </div>}
-          {open && (inPicker || !focusedFolder || projectView === "History") && <ConversationSearch
+          {open && (inPicker || ((!pickerOpen || pickerMode !== "Recent") && (!focusedFolder || projectView === "History"))) && <ConversationSearch
             query={query} folders={scopedFolders} scope="all" detailed sessionNames={details} onOpen={onEvidence} />}
         </section>
     );

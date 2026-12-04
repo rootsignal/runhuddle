@@ -2269,7 +2269,15 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await expect(recentFilter).toBeFocused();
     await page.screenshot({ path: testInfo.outputPath("01-recent-list.png") });
     await recentFilter.fill("nothing matches this");
-    await expect(recentPanel.getByText("No matching sessions.")).toBeVisible();
+    await expect(recentPanel.getByText("No conversation matches.")).toBeVisible();
+    await recentFilter.fill("visual review");
+    const recentMessageMatch = recentPanel.getByRole("region", { name: "Conversation matches" }).getByRole("button").first();
+    await expect(recentMessageMatch).toContainText(/visual review/i);
+    await recentMessageMatch.click();
+    const recentMessage = page.getByRole("dialog", { name: "Recent session details" });
+    await expect(recentMessage.getByRole("region", { name: "Conversation history" })).toContainText("Showing messages around the match");
+    await recentMessage.getByRole("button", { name: "Close recent session details" }).click();
+    await expect(recentFilter).toHaveValue("visual review");
     await recentFilter.clear();
     await expect(recentPanel.getByRole("region", { name: "Today", exact: true }).locator("time")).toBeVisible();
     const recentDialog = page.getByRole("dialog", { name: "Recent session details" });
@@ -2297,7 +2305,7 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await hideFromHistory.click();
     await expect(recentDialog).toHaveCount(0);
     await expect(recentFilter).toHaveValue("release");
-    await expect(recentPanel.getByRole("status")).toHaveText("Hidden from history · Release checkpoint");
+    await expect(recentPanel.getByText("Hidden from history · Release checkpoint", { exact: true })).toBeVisible();
     await expect(recentRelease).toHaveCount(0);
     await recentPanel.getByRole("button", { name: "Undo", exact: true, exact: true }).click();
     await recentRelease.click();
