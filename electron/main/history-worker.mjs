@@ -6,7 +6,7 @@ import { readHistoryAround, searchHistory } from "./history-search.mjs";
 try {
   const { session, sessions, query, anchor, attentionKind, includeTurns, handoff } = workerData;
   const result = sessions
-    ? await searchHistory(sessions, query)
+    ? await searchHistory(sessions, query, workerData.files)
     : handoff
       ? await readHandoffHistory(session)
       : attentionKind

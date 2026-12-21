@@ -59,14 +59,14 @@ export function historyIndexClient(database, onUpdated) {
     sync(sessions, prune) {
       start()?.postMessage({ sessions, prune });
     },
-    search(sessions, query, refresh) {
+    search(sessions, query, refresh, files) {
       const current = start();
       if (!current) return undefined;
       const id = ++nextID;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => disable(Error("History index timed out")), 12000);
         request = { id, timer, resolve, reject };
-        current.postMessage({ id, sessions, query, refresh });
+        current.postMessage({ id, sessions, query, refresh, files });
       });
     },
     calendar(sessions, boundaries) {

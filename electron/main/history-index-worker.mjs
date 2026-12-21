@@ -79,7 +79,7 @@ function runSearch(request) {
   }
   const keys = sessions.map(historyKey);
   try {
-    const result = index.search(sessions, query);
+    const result = index.search(sessions, query, request.files);
     parentPort.postMessage({
       id,
       result: {

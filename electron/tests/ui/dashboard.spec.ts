@@ -31,7 +31,7 @@ async function closeUI(
   for (const stream of child.stdio) stream?.destroy();
   expect(child.exitCode).toBe(0);
 }
-async function dashboardPage(app: Awaited<ReturnType<typeof electron.launch>>) {
+async function dashboardPage(app: Awaited<ReturnType<typeof electron.launch>>, browse = true) {
   const page = await app.firstWindow();
   await expect(page.locator(".app")).toBeVisible();
   await expect(page.locator("dialog.getting-started[open], dialog.projects-dashboard[open]").first()).toBeVisible();
@@ -39,7 +39,39 @@ async function dashboardPage(app: Awaited<ReturnType<typeof electron.launch>>) {
     await page.getByRole("dialog", { name: "Getting started" }).getByRole("button", { name: "Skip guide" }).click();
   const dashboard = page.getByRole("dialog", { name: "RunHuddle" });
   await expect(dashboard).toBeVisible();
+  if (browse && await dashboard.getByRole("button", { name: "Browse all history", exact: true }).isVisible())
+    await dashboard.getByRole("button", { name: "Browse all history", exact: true }).click();
   return page;
+}
+async function completeGettingStarted(guide: Locator, live = false) {
+  const steps = [
+    ["Your projects, already here", "agent history stored on this Mac", "dashboard-projects"],
+    ["Start your day with Today", "daily starting point", "dashboard-today"],
+    ["Choose your focus", "up to three tasks or sessions", "dashboard-today"],
+    ["Keep track of to-dos", "missed ones appear when you reopen it", "dashboard-tasks"],
+    ["Plan and revisit your week", "Month or Week view", "dashboard-calendar"],
+    ["Start a session", "Install and sign in", "dashboard-launch"],
+    ["Review an update", "Next review", live ? "dashboard-review" : ""],
+    ["Make Preview yours", "Recent turns, Uncommitted, Turn changes, and File and link references", live ? "dashboard-layout" : ""],
+    ["Move between turns", "previous and next arrows", ""],
+    ["Inspect files and changes", "current checkout", live ? "dashboard-views" : ""],
+    ["Send a follow-up", "Use Send now when available", live ? "dashboard-follow-up" : ""],
+    ["Find your next tool", "Help → Getting started", "dashboard-palette"],
+  ];
+  for (const [index, [title, copy, anchor]] of steps.entries()) {
+    await expect(guide.getByRole("heading", { name: title, exact: true })).toBeVisible();
+    await expect(guide).toContainText(copy);
+    await expect(guide).toContainText(`Getting started · ${index + 1} of ${steps.length}`);
+    if (anchor) await expect(guide).toHaveAttribute("data-highlight", anchor);
+    else if (!live) await expect(guide).not.toHaveAttribute("data-anchored");
+    if (title === "Make Preview yours") {
+      await guide.getByRole("button", { name: "Back", exact: true }).click();
+      await expect(guide.getByRole("heading", { name: "Review an update" })).toBeVisible();
+      await guide.getByRole("button", { name: "Next", exact: true }).click();
+    }
+    await guide.getByRole("button", { name: index === steps.length - 1 ? "Done" : "Next", exact: true }).click();
+  }
+  await expect(guide).toHaveCount(0);
 }
 test("Browser can reopen a saved conversation after replacing its idle older terminal service", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rh-browser-upgrade-"));
@@ -192,17 +224,19 @@ test("default dashboard keeps its server running while Quick Terminal runs a sep
   try {
     const page = await app.firstWindow();
     const guide = page.getByRole("dialog", { name: "Getting started" });
-    await expect(guide.getByRole("heading", { name: "Start a session" })).toBeVisible();
-    await expect(guide).toHaveAttribute("data-anchored", "");
-    await guide.getByRole("button", { name: "Next" }).click();
-    await expect(guide.getByRole("heading", { name: "Review an update" })).toBeVisible();
-    await expect(guide).toContainText("Next review");
-    await expect(guide).not.toHaveAttribute("data-anchored");
-    await guide.getByRole("button", { name: "Next" }).click();
-    await expect(guide.getByRole("heading", { name: "Send a follow-up" })).toBeVisible();
-    await expect(guide).toContainText("press Enter to send");
-    await guide.getByRole("button", { name: "Done" }).click();
     const dashboard = page.getByRole("dialog", { name: "RunHuddle" });
+    await expect(dashboard.getByRole("heading", { name: "What would you like to work on?" })).toBeVisible();
+    await expect(guide).toHaveCount(0);
+    await expect(dashboard.getByText("No saved conversations found yet.", { exact: false })).toBeVisible();
+    await dashboard.getByRole("button", { name: "Open dashboard", exact: true }).click();
+    await expect(dashboard.getByRole("region", { name: "Projects", exact: true })).toBeVisible();
+    await dashboard.getByRole("button", { name: "Back to start", exact: false }).click();
+    await dashboard.getByRole("button", { name: "Start a new session", exact: true }).click();
+    const launcher = page.getByRole("dialog", { name: "New session or terminal" });
+    await expect(launcher.getByText(/RunHuddle uses your local CLI/)).toBeVisible();
+    await expect(launcher.getByRole("button", { name: "Start Codex session", exact: true })).toBeDisabled();
+    await launcher.getByRole("button", { name: "Close launcher" }).click();
+    await page.screenshot({ path: "/tmp/runhuddle-empty-start.png" });
     await expect(dashboard.getByRole("button", { name: "Open workspace" })).toHaveCount(0);
     await expect(page.locator(".session-sidebar")).toHaveCount(0);
     await page.keyboard.press("Escape");
@@ -217,11 +251,8 @@ test("default dashboard keeps its server running while Quick Terminal runs a sep
       if (!item) throw Error("Missing Getting started menu item.");
       item.click(item, BrowserWindow.getAllWindows()[0], {});
     });
-    await expect(guide.getByRole("heading", { name: "Start a session" })).toBeVisible();
-    await expect(guide).toHaveAttribute("data-anchored", "");
-    await guide.getByRole("button", { name: "Next" }).click();
-    await expect(guide.getByRole("heading", { name: "Review an update" })).toBeVisible();
-    await guide.getByRole("button", { name: "Skip guide" }).click();
+    await completeGettingStarted(guide);
+    await dashboard.getByRole("button", { name: "Browse all history", exact: true }).click();
     await page.evaluate((folder) => window.runhuddle.create(folder, "shell"), dir);
     await dashboard.getByRole("button", { name: `Actions for project ${path.basename(dir)}`, exact: true }).click();
     await dashboard.getByRole("button", { name: "Open project shell", exact: true }).click();
@@ -264,6 +295,70 @@ test("default dashboard keeps its server running while Quick Terminal runs a sep
     await restored.getByRole("button", { name: "Open project shell", exact: true }).click();
     await expect(restored.getByRole("region", { name: "Dashboard shell" }).locator(".xterm-rows")).toContainText(`drawer-port=${port}`);
     expect(await reopened.evaluate(() => localStorage.getItem("quickTerminalID"))).toBe(quickId);
+  } finally {
+    await closeUI(app);
+    const service = new Service(path.join(data, "service-v2"));
+    try { if (await service.connectExisting()) await service.call("shutdown"); } finally { service.disconnect(); }
+    await removeFixture(dir);
+  }
+});
+
+test("a clean startup launches a first session and routes its first message", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rh-first-session-"));
+  const data = path.join(dir, "app");
+  const env: NodeJS.ProcessEnv = { ...process.env, RUNHUDDLE_DATA: data, CODEX_HOME: path.join(dir, "codex"),
+    CLAUDE_CONFIG_DIR: path.join(dir, "claude"), COPILOT_HOME: path.join(dir, "copilot") };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const app = await electron.launch({
+    args: process.env.RUNHUDDLE_TEST_EXECUTABLE ? [] : [path.resolve(".")],
+    executablePath: process.env.RUNHUDDLE_TEST_EXECUTABLE, env,
+  });
+  try {
+    const page = await app.firstWindow();
+    const terminal = { id: "first-session-terminal", sessionID: "77777777-7777-4777-8777-777777777777",
+      agent: "codex", cwd: dir, title: "First session", exited: false };
+    await app.evaluate(({ BrowserWindow, dialog, ipcMain }, terminal) => {
+      const wc = BrowserWindow.getAllWindows()[0].webContents;
+      ipcMain.removeHandler("installed-review-agents");
+      ipcMain.handle("installed-review-agents", () => []);
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [terminal.cwd] });
+      ipcMain.removeHandler("create");
+      ipcMain.handle("create", (_event, cwd, agent) => {
+        if (cwd !== terminal.cwd || agent !== terminal.agent) throw Error("Wrong launch destination");
+        wc.send("event", { event: "store", sessions: [{
+          provider: "Codex", sessionID: terminal.sessionID, terminalId: terminal.id, cwd,
+          title: terminal.title, state: "idle", updated: Date.now() / 1000,
+        }] });
+        return terminal;
+      });
+      ipcMain.removeHandler("live-session-follow-up");
+      ipcMain.handle("live-session-follow-up", (_event, provider, sessionID, terminalID, text) => {
+        if (provider !== "Codex" || sessionID !== terminal.sessionID || terminalID !== terminal.id)
+          throw Error("Wrong first-message destination");
+        (globalThis as any).firstSessionMessage = text;
+      });
+    }, terminal);
+    await page.reload();
+    const dashboard = page.getByRole("dialog", { name: "RunHuddle" });
+    await dashboard.getByText("Set up an agent", { exact: true }).click();
+    await expect(dashboard.getByText(/Install the Codex, Claude Code, or GitHub Copilot CLI/)).toBeVisible();
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler("installed-review-agents");
+      ipcMain.handle("installed-review-agents", () => ["codex"]);
+    });
+    await page.reload();
+    await dashboard.getByRole("button", { name: "Start a new session" }).click();
+    const launcher = page.getByRole("dialog", { name: "New session or terminal" });
+    await launcher.getByRole("button", { name: "Browse…" }).click();
+    await expect(launcher.getByRole("combobox", { name: "Launch folder" })).toHaveValue(dir);
+    await launcher.getByRole("button", { name: "Start Codex session" }).click();
+    await expect(launcher).toHaveCount(0);
+    const live = dashboard.getByRole("region", { name: "Live sessions" });
+    await expect(live.locator(".dashboard-live-toolbar:visible")).toContainText("First session");
+    const followUp = live.getByRole("textbox", { name: "Follow-up" });
+    await followUp.fill("Review this project.");
+    await followUp.press("Enter");
+    await expect.poll(() => app.evaluate(() => (globalThis as any).firstSessionMessage)).toBe("Review this project.");
   } finally {
     await closeUI(app);
     const service = new Service(path.join(data, "service-v2"));
@@ -743,17 +838,24 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await todayView.getByRole("button", { name: "Close Today" }).click();
     await expect(live.getByRole("img", { name: "Idle", exact: true })).toBeVisible();
     await expect(live.locator(".dashboard-live-toolbar:visible")).toContainText("Codex fixture");
+    const workGuide = live.getByRole("complementary", { name: "Workspace guidance" });
+    await expect(workGuide).toContainText("Your agent has an update");
+    await workGuide.getByRole("button", { name: "Got it" }).click();
+    await expect(workGuide).toContainText("My focus");
+    await workGuide.getByRole("button", { name: "Open Today" }).click();
+    await expect(todayView).toBeVisible();
+    await todayView.getByRole("button", { name: "Close Today" }).click();
+    await workGuide.getByRole("button", { name: "Got it" }).click();
+    await expect(workGuide).toHaveCount(0);
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem("workspaceGuidance")!))).toBe("done");
     await app.evaluate(({ Menu, BrowserWindow }) => {
       const item = Menu.getApplicationMenu()!.getMenuItemById("getting-started")!;
       item.click(item, BrowserWindow.getAllWindows()[0], {} as Electron.KeyboardEvent);
     });
     const liveGuide = page.getByRole("dialog", { name: "Getting started" });
-    await liveGuide.getByRole("button", { name: "Next" }).click();
-    await expect(liveGuide).toHaveAttribute("data-highlight", "dashboard-review");
-    await liveGuide.getByRole("button", { name: "Next" }).click();
-    await expect(liveGuide).toHaveAttribute("data-highlight", "dashboard-follow-up");
-    await expect(liveGuide.getByText(/Use Send now when available/)).toBeVisible();
-    await liveGuide.getByRole("button", { name: "Done" }).click();
+    const layoutBeforeTour = await page.evaluate(() => localStorage.getItem("dashboardHiddenPreviewSections"));
+    await completeGettingStarted(liveGuide, true);
+    expect(await page.evaluate(() => localStorage.getItem("dashboardHiddenPreviewSections"))).toBe(layoutBeforeTour);
     const keyboardDraft = live.getByRole("textbox", { name: "Follow-up", exact: true });
     await keyboardDraft.fill("Check the mobile layout.");
     for (const shortcut of ["ControlOrMeta+Enter", "Shift+Enter"]) {
@@ -890,6 +992,21 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await expect(earlierTurn).not.toContainText("Checkout inspected.");
     await expect(live.locator(".dashboard-briefing")).toContainText("Checkout inspected.");
     await expect(live.getByRole("button", { name: "Create task", exact: true })).toHaveCount(0);
+    const selectedPreview = live.locator(".dashboard-briefing-update dd").getByText("Checkout inspected.", { exact: true });
+    await selectedPreview.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await selectedPreview.dispatchEvent("contextmenu", { button: 2, clientX: 300, clientY: 200 });
+    await page.getByRole("button", { name: "Create task from selection…" }).click();
+    const selectionEditor = page.getByRole("dialog", { name: "New task", exact: true });
+    await expect(selectionEditor.getByRole("textbox", { name: "Subject" })).toHaveValue("Checkout inspected.");
+    await expect(selectionEditor.getByRole("combobox", { name: "Session", exact: true })).toHaveValue("Codex:" + liveTerminal.sessionID);
+    await expect(selectionEditor.getByText("Linked to the original reply.")).toBeVisible();
+    await selectionEditor.getByRole("button", { name: "Cancel", exact: true }).click();
     await live.getByRole("button", { name: "Session actions", exact: true }).click();
     await live.getByRole("button", { name: "Create task from reply…" }).click();
     const fromReply = page.getByRole("dialog", { name: "New task", exact: true });
@@ -1727,6 +1844,9 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
       if (fullscreen) await page.screenshot({ path: testInfo.outputPath("dashboard-fullscreen.png") });
     }
     await page.setViewportSize(matrixViewport);
+    // Real history refreshes can replace the synthetic rows during the visual matrix.
+    await updateAttentionFixture();
+    await expect(live.getByRole("button", { name: "Inspect Second attention request" })).toBeVisible();
     await dashboard().getByRole("button", { name: "Next attention", exact: true }).click();
     await expect(live.getByRole("button", { name: "Inspect Review layout" })).toHaveAttribute("aria-current", "true");
     await expect(diff).toBeHidden();
@@ -1806,6 +1926,24 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
       const track = element.parentElement!;
       return element.getBoundingClientRect().height >= track.getBoundingClientRect().height - 1;
     })).toBe(true);
+    const outputLine = dashboardTerminal.locator(".xterm-rows > div").filter({ hasText: "Cursor-addressed Codex output" });
+    await expect(outputLine).toBeVisible();
+    const selectionBounds = await outputLine.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const rect = range.getBoundingClientRect();
+      return { start: rect.left + 1, end: rect.right - 1, y: rect.top + rect.height / 2 };
+    });
+    await page.mouse.move(selectionBounds.start, selectionBounds.y);
+    await page.mouse.down();
+    await page.mouse.move(selectionBounds.end, selectionBounds.y, { steps: 8 });
+    await page.mouse.up();
+    await page.mouse.click(selectionBounds.start + 10, selectionBounds.y, { button: "right" });
+    await page.getByRole("button", { name: "Create task from selection…" }).click();
+    await expect(selectionEditor.getByRole("textbox", { name: "Subject" })).toHaveValue("Cursor-addressed Codex output");
+    await expect(selectionEditor.getByRole("combobox", { name: "Session", exact: true })).toHaveValue("Codex:" + liveTerminal.sessionID);
+    await expect(selectionEditor.getByText("Linked to the original reply.")).toHaveCount(0);
+    await selectionEditor.getByRole("button", { name: "Cancel", exact: true }).click();
     await terminalScreen.hover();
     await page.mouse.wheel(0, -400);
     const terminalHistory = live.getByRole("region", { name: "Conversation history" });
@@ -2164,7 +2302,15 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await expect(recentFilter).toBeFocused();
     await page.screenshot({ path: testInfo.outputPath("01-recent-list.png") });
     await recentFilter.fill("nothing matches this");
-    await expect(recentPanel.getByText("No matching sessions.")).toBeVisible();
+    await expect(recentPanel.getByText("No conversation matches.")).toBeVisible();
+    await recentFilter.fill("visual review");
+    const recentMessageMatch = recentPanel.getByRole("region", { name: "Conversation matches" }).getByRole("button").first();
+    await expect(recentMessageMatch).toContainText(/visual review/i);
+    await recentMessageMatch.click();
+    const recentMessage = page.getByRole("dialog", { name: "Recent session details" });
+    await expect(recentMessage.getByRole("region", { name: "Conversation history" })).toContainText("Showing messages around the match");
+    await recentMessage.getByRole("button", { name: "Close recent session details" }).click();
+    await expect(recentFilter).toHaveValue("visual review");
     await recentFilter.clear();
     await expect(recentPanel.getByRole("region", { name: "Today", exact: true }).locator("time")).toBeVisible();
     const recentDialog = page.getByRole("dialog", { name: "Recent session details" });
@@ -2192,7 +2338,7 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
     await hideFromHistory.click();
     await expect(recentDialog).toHaveCount(0);
     await expect(recentFilter).toHaveValue("release");
-    await expect(recentPanel.getByRole("status")).toHaveText("Hidden from history · Release checkpoint");
+    await expect(recentPanel.getByText("Hidden from history · Release checkpoint", { exact: true })).toBeVisible();
     await expect(recentRelease).toHaveCount(0);
     await recentPanel.getByRole("button", { name: "Undo", exact: true, exact: true }).click();
     await recentRelease.click();
@@ -2520,6 +2666,9 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
 test("a fresh profile discovers existing local provider sessions", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rh-provider-history-"));
+  const outputFolder = fs.mkdtempSync(path.join(os.tmpdir(), "rh-detached-documents-"));
+  const document = path.join(outputFolder, "Clinical workflow handoff.docx");
+  fs.writeFileSync(document, "fixture");
   const env = {
     ...process.env, RUNHUDDLE_DATA: path.join(dir, "app"),
     CODEX_HOME: path.join(dir, "codex"), CLAUDE_CONFIG_DIR: path.join(dir, "claude"),
@@ -2556,6 +2705,8 @@ test("a fresh profile discovers existing local provider sessions", async () => {
   writeEvents(path.join(claudeProject, claudeID + ".jsonl"), [
     { type: "user", isCompactSummary: true, isMeta: true, message: { content: "Keep the existing project layout." } },
     { type: "user", cwd: dir, message: { content: "Claude workspace history" } },
+    { type: "assistant", cwd: dir, message: { content: [{ type: "text",
+      text: `I saved the document here: [Handoff draft](<${document}>). It uses the \`.docx\` format.` }] } },
   ]);
   writeEvents(path.join(copilotSession, "events.jsonl"), [
     { type: "session.start", data: { context: { cwd: dir } } },
@@ -2567,8 +2718,92 @@ test("a fresh profile discovers existing local provider sessions", async () => {
   };
   let app = await electron.launch(launch);
   try {
-    let page = await dashboardPage(app);
+    let page = await dashboardPage(app, false);
     let dashboard = page.getByRole("dialog", { name: "RunHuddle" });
+    const start = dashboard.getByRole("region", { name: "What would you like to work on?" });
+    await expect(start).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Getting started" })).toHaveCount(0);
+    await expect(start.locator(".workspace-start-recents > button")).toHaveCount(3);
+    await expect(dashboard.getByRole("region", { name: "Projects", exact: true })).toBeHidden();
+    await expect(start).toContainText("Nothing starts until you choose Resume");
+    await expect(start.getByRole("heading", { name: "Suggested starting point" })).toBeVisible();
+    await expect(start.getByText("Open outside RunHuddle", { exact: true })).toHaveCount(0);
+    await page.keyboard.press("ControlOrMeta+k");
+    await dashboard.getByRole("button", { name: "Files", exact: true }).click();
+    const fileSearch = dashboard.getByRole("searchbox", { name: "Search referenced files" });
+    const fileMatches = dashboard.getByRole("region", { name: "File matches" });
+    await fileSearch.fill("docx");
+    await expect(fileMatches.getByRole("button", { name: "Open Clinical workflow handoff.docx" })).toBeVisible();
+    await expect(fileMatches.getByRole("button", { name: "Open .docx", exact: true })).toHaveCount(0);
+    await fileSearch.fill("workflow hand");
+    await expect(fileMatches).toContainText("Clinical workflow handoff.docx");
+    await expect(fileMatches).toContainText("Claude workspace history");
+    await app.evaluate(({ shell }) => {
+      shell.openPath = async (file) => {
+        (globalThis as any).openedSearchFile = file;
+        return "";
+      };
+    });
+    await fileMatches.getByRole("button", { name: "Open Clinical workflow handoff.docx" }).click();
+    await expect.poll(() => app.evaluate(() => (globalThis as any).openedSearchFile)).toBe(fs.realpathSync(document));
+    fs.unlinkSync(document);
+    await fileMatches.getByRole("button", { name: "Open Clinical workflow handoff.docx" }).click();
+    await expect(fileMatches.getByRole("alert")).toHaveText("This file may have moved or been deleted. Jump to the source reply for context.");
+    await fileMatches.getByRole("button", { name: "Jump to source reply for Clinical workflow handoff.docx" }).click();
+    const fileSource = page.getByRole("dialog", { name: "Recent session details" });
+    await expect(fileSource.getByRole("region", { name: "Conversation history" })).toContainText("I saved the document here");
+    await fileSource.getByRole("button", { name: "Close recent session details" }).click();
+    await expect(fileSearch).toHaveValue("workflow hand");
+    await fileSearch.clear();
+    await dashboard.getByRole("button", { name: "Projects: All projects", exact: true }).click();
+    await page.screenshot({ path: "/tmp/runhuddle-history-start.png" });
+    await start.getByRole("button", { name: /Codex release history/ }).click();
+    await expect(page.getByRole("dialog", { name: "Recent session details" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Recent session details" }).getByRole("button", { name: /Resume/ })).toBeVisible();
+    await page.getByRole("button", { name: "Close recent session details" }).click();
+    await app.evaluate(({ BrowserWindow, ipcMain }, { id, cwd }) => {
+      const wc = BrowserWindow.getAllWindows()[0].webContents;
+      ipcMain.removeHandler("resume");
+      ipcMain.handle("resume", (_event, provider, sessionID) => {
+        if (provider !== "Codex" || sessionID !== id || (globalThis as any).startupExternalActive)
+          throw Error("Wrong session or terminal still open");
+        const terminal = { id: "resumed-startup-terminal", sessionID, cwd, title: "Codex release history", agent: "codex", exited: false };
+        wc.send("event", { event: "terminals", terminals: [terminal] });
+        return terminal;
+      });
+    }, { id: codexID, cwd: dir });
+    await start.getByRole("button", { name: /Codex release history/ }).click();
+    await page.getByRole("dialog", { name: "Recent session details" }).getByRole("button", { name: "Resume session" }).click();
+    await expect(dashboard.getByRole("region", { name: "Live sessions" }).locator(".dashboard-live-toolbar:visible"))
+      .toContainText("Codex release history");
+    await page.reload();
+    // Supply the result of the native owner probe independently of the host's terminals.
+    await app.evaluate(({ ipcMain }, id) => {
+      (globalThis as any).startupExternalActive = true;
+      ipcMain.removeHandler("startup-external-sessions");
+      ipcMain.handle("startup-external-sessions", (_event, ids) =>
+        ids.includes(id) && (globalThis as any).startupExternalActive ? { [id]: "Terminal" } : {});
+    }, codexID);
+    await page.reload();
+    const external = start.getByRole("region", { name: "Sessions open elsewhere" });
+    await expect(external).toContainText("Codex release history");
+    await expect(external).toContainText("Open in Terminal");
+    await expect(start.getByRole("button", { name: /Codex release history/ })).toHaveCount(0);
+    await app.evaluate(() => { (globalThis as any).startupExternalActive = false; });
+    await external.getByRole("button", { name: "Check again" }).click();
+    await expect(external).toHaveCount(0);
+    await expect(start).toContainText("no longer detects this conversation in another terminal");
+    const recovered = start.getByRole("button", { name: /Codex release history/ });
+    await recovered.click();
+    await expect(page.getByRole("dialog", { name: "Recent session details" }).getByRole("heading", { name: "Codex release history" })).toBeVisible();
+    await page.getByRole("button", { name: "Close recent session details" }).click();
+    await expect(recovered).toBeFocused();
+    await recovered.click();
+    await page.getByRole("dialog", { name: "Recent session details" }).getByRole("button", { name: "Resume session" }).click();
+    await expect(dashboard.getByRole("region", { name: "Live sessions" }).locator(".dashboard-live-toolbar:visible"))
+      .toContainText("Codex release history");
+    await page.reload();
+    await start.getByRole("button", { name: "Browse all history", exact: true }).click();
     const cleanup = dashboard.getByRole("region", { name: "Cleanup suggestions" });
     await cleanup.getByRole("button", { name: /Codex Guardian reviews/ }).click();
     await expect(cleanup.getByRole("checkbox", { name: "Select Guardian review" })).toHaveCount(1);
@@ -2753,6 +2988,7 @@ test("a fresh profile discovers existing local provider sessions", async () => {
     const service = new Service(path.join(env.RUNHUDDLE_DATA, "service-v2"));
     try { if (await service.connectExisting()) await service.call("shutdown"); } finally { service.disconnect(); }
     await removeFixture(dir);
+    await removeFixture(outputFolder);
   }
 });
 
