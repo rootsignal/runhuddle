@@ -3052,6 +3052,7 @@ body:has(.usage-warning) .screenshot-popup { bottom: auto; top: 84px; }
   flex: none;
   padding: 2px 8px;
 }
+.dashboard-terminal-actions { display: flex; flex-wrap: wrap; gap: 4px 8px; }
 .dashboard-terminal-mode, .dashboard-terminal-history-controls button {
   display: inline-flex;
   align-items: center;
