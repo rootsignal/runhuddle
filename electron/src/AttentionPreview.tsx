@@ -2,7 +2,7 @@ import { Icon } from "./Icons";
 import { TurnChangedFiles } from "./TurnChanges";
 import { ReplyReferences } from "./ReplyReferences";
 import type { TerminalPermissionPrompt } from "./TerminalPermission";
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode, type MouseEvent } from "react";
 import type { HistoryAnchor, InboxEntry, InboxPreview, PreviewTurn, Session, SessionRecap, TurnChanges } from "./types";
 
 function previewInline(text: string, linksAsLabels = false) {
@@ -97,7 +97,7 @@ function quickRepliesFor(reply: string): QuickReply[] {
 
 export type ReplyTask = { id: string; subject: string; details: string; anchor: HistoryAnchor };
 
-export function AttentionPreview({ enabled = true, id, kind, recap, updated, liveSession, permission, liveState, submitted, compactTurns, followUpQueued, checkoutSummary, turnChanges, hiddenSections, reviewID, onReview, onFileReference, onBrowserReference, onReadHistory, onOpenTerminal, onStartHandoff, onReplyTask, onQuickReplies, aiQuickReplies = false }: {
+export function AttentionPreview({ enabled = true, id, kind, recap, updated, liveSession, permission, liveState, submitted, compactTurns, followUpQueued, checkoutSummary, turnChanges, hiddenSections, reviewID, onReview, onFileReference, onBrowserReference, onReadHistory, onOpenTerminal, onStartHandoff, onReplyTask, onSelectionTask, onQuickReplies, aiQuickReplies = false }: {
   enabled?: boolean;
   id: string;
   kind: InboxEntry["kind"];
@@ -117,6 +117,7 @@ export function AttentionPreview({ enabled = true, id, kind, recap, updated, liv
   onOpenTerminal?: () => void;
   onStartHandoff?: () => void;
   aiQuickReplies?: boolean;
+  onSelectionTask?: (event: MouseEvent, text: string, anchor?: HistoryAnchor) => void;
   onReplyTask?: (task: ReplyTask | undefined) => void;
   onQuickReplies?: (value: QuickReplies | undefined) => void;
   onFileReference?: (file: string) => void;
@@ -246,7 +247,14 @@ export function AttentionPreview({ enabled = true, id, kind, recap, updated, liv
     : preview;
   const showTimeline = !hiddenSections?.turns && !!liveSession && !!latestTurn && (olderTurns.length > 0 || !!followUpQueued);
   const latestStatus = followUpQueued ? "Follow-up queued" : liveState === "working" ? "Working" : undefined;
-  return <div className="dashboard-preview-layout" data-timeline={showTimeline && !compactTurns} data-compact={!!compactTurns}>
+  return <div className="dashboard-preview-layout" onContextMenu={onSelectionTask && ((event) => {
+    const selection = window.getSelection();
+    if (!selection?.anchorNode || !selection.focusNode || !event.currentTarget.contains(selection.anchorNode) ||
+        !event.currentTarget.contains(selection.focusNode)) return;
+    const reply = event.currentTarget.querySelector(".dashboard-briefing-update dd");
+    const anchor = answer && reply?.contains(selection.anchorNode) && reply.contains(selection.focusNode) ? taskAnchor : undefined;
+    onSelectionTask(event, selection.toString(), anchor);
+  })} data-timeline={showTimeline && !compactTurns} data-compact={!!compactTurns}>
     <div className="dashboard-preview-body">
       <div className="dashboard-review-preview dashboard-briefing">
         {liveSession && olderTurns.length > 0 && <nav className="dashboard-turn-navigation" aria-label="Recent turn controls" data-tour-anchor="dashboard-turns">

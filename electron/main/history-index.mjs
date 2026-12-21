@@ -2,6 +2,7 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileMatches, fileResultLimit } from "./history-files.mjs";
 import { historyMessage } from "./history.mjs";
 import {
   fingerprint, historyMatch, resultLimit, transcriptLines,
@@ -56,6 +57,12 @@ export class HistoryIndex {
         this.db.exec("UPDATE source SET size = -1, cursor = 0, checkpoint = ''");
       });
     }
+    if (!this.db.prepare("PRAGMA table_info(message)").all().some(({ name }) => name === "role")) {
+      this.transaction(() => {
+        this.db.exec("ALTER TABLE message ADD COLUMN role TEXT");
+        this.db.exec("UPDATE source SET size = -1, cursor = 0, checkpoint = ''");
+      });
+    }
     this.db.exec("CREATE INDEX IF NOT EXISTS message_recorded ON message(recorded_at, source)");
     this.statements = {
       source: this.db.prepare("SELECT * FROM source WHERE key = ?"),
@@ -63,7 +70,7 @@ export class HistoryIndex {
       create: this.db.prepare("INSERT INTO source(key, identity) VALUES (?, ?)"),
       remove: this.db.prepare("DELETE FROM source WHERE key = ?"),
       clearTail: this.db.prepare("DELETE FROM message WHERE source = ? AND offset >= ?"),
-      insert: this.db.prepare("INSERT INTO message(source, offset, hash, body, recorded_at) VALUES (?, ?, ?, ?, ?)"),
+      insert: this.db.prepare("INSERT INTO message(source, offset, hash, body, recorded_at, role) VALUES (?, ?, ?, ?, ?, ?)"),
       save: this.db.prepare("UPDATE source SET cursor = ?, checkpoint = ?, size = ?, modified = ? WHERE key = ?"),
       eligible: this.db.prepare("INSERT OR IGNORE INTO eligible VALUES (?, ?)"),
     };
@@ -149,7 +156,7 @@ export class HistoryIndex {
           cursor = nextOffset;
           const message = line && historyMessage(agent, line);
           if (message) {
-            rows.push([offset, fingerprint(line), message.text, Date.parse(message.time) || null]);
+            rows.push([offset, fingerprint(line), message.text, Date.parse(message.time) || null, message.role]);
             bytes += Buffer.byteLength(message.text);
           }
           if (nextOffset > offset && (bytes >= 1024 * 1024 || rows.length >= 512))
@@ -181,7 +188,7 @@ export class HistoryIndex {
     );
   }
 
-  search(sessions, query) {
+  search(sessions, query, files = false) {
     const words = [...new Set(normalize(query).split(" "))];
     // The compact trigram index finds candidates. Verify full substrings
     // against the message because the index omits token positions.
@@ -199,6 +206,26 @@ export class HistoryIndex {
       );
     });
     const conditions = words.map(() => "instr(normalize(m.body), ?) > 0");
+    if (files) {
+      const results = new Map();
+      const candidateLimit = 2000;
+      const candidates = this.db.prepare(`
+        SELECT e.priority, m.offset, m.hash, m.body FROM eligible e
+        JOIN message m ON m.source = e.source
+        WHERE m.role = 'assistant'
+          ${match ? "AND m.id IN (SELECT rowid FROM terms WHERE terms MATCH ?)" : ""}
+          AND ${conditions.join(" AND ")}
+        ORDER BY e.priority, m.offset DESC
+        LIMIT ${candidateLimit}
+      `).iterate(...(match ? [match] : []), ...words);
+      let examined = 0;
+      for (const row of candidates) {
+        examined++;
+        fileMatches(sessions[row.priority], row.body, words, row.offset, row.hash, results);
+        if (results.size >= fileResultLimit) break;
+      }
+      return { results: [...results.values()], incomplete: examined >= candidateLimit };
+    }
     const rows = this.db.prepare(`
       WITH matches AS MATERIALIZED (
         SELECT e.priority, (

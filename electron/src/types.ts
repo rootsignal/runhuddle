@@ -209,7 +209,7 @@ export interface API {
   reviewProjectHistory(folder: string, agent: string): Promise<ProjectHistoryReview>;
   generateRecap(provider: string, id: string, agent: string): Promise<SessionRecap>;
   cancelRecap(provider: string, id: string): Promise<void>;
-  searchHistory(query: string, folder: string | string[], scope: string, refresh?: boolean): Promise<{ results: HistorySearchResult[]; incomplete: boolean; indexing?: boolean }>;
+  searchHistory(query: string, folder: string | string[], scope: string, refresh?: boolean, files?: boolean): Promise<{ results: HistorySearchResult[]; incomplete: boolean; indexing?: boolean }>;
   cancelHistorySearch(): Promise<void>;
   codexPromptReady(id: string, terminalId: string, queued?: boolean): Promise<boolean>;
   suggestQuickReplies(provider: string, sessionID: string, terminalId: string, instruction: string, answer: string):
@@ -222,7 +222,7 @@ export interface API {
   inboxAction(id: string, action: "open" | "dismiss"): Promise<boolean>;
   reopenBrowserSession(id: string): Promise<TerminalInfo | null>;
   previewProjectFile(provider: string, id: string, file: string): Promise<ProjectFilePreview>;
-  revealReferencedFile(provider: string, id: string, file: string): Promise<void>;
+  revealReferencedFile(provider: string, id: string, file: string, openDocument?: boolean): Promise<void>;
   openTerminalLink(url: string): Promise<void>;
   setAppAccent(accent: string): Promise<void>;
   locateCodexSession(id: string): Promise<void>;
@@ -319,6 +319,7 @@ export interface HistorySearchResult extends SessionAlertTarget {
   cwd?: string;
   updated?: number;
   snippet: string;
+  file?: string;
   anchor: HistoryAnchor;
 }
 declare global {

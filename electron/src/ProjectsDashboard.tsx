@@ -2,7 +2,7 @@ import type { FocusAction } from "./Today";
 import { EditorButton } from "./EditorButton";
 /// <reference lib="es2024.collection" />
 import { TerminalPermissionObserver, type TerminalPermissionPrompt } from "./TerminalPermission";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type MouseEvent } from "react";
 import { readPosition, savePosition } from "./dashboard-position";
 import { ConversationSearch } from "./ConversationSearch";
 import { BrowserPreview } from "./BrowserPreview";
@@ -84,7 +84,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
   onToday: () => void;
   focusAction: FocusAction;
   onLeaveCalendar: () => void;
-  onCreateTask: (row: Session, subject: string, details: string, anchor: HistoryAnchor) => void;
+  onCreateTask: (row: Session, subject: string, details: string, anchor?: HistoryAnchor) => void;
   taskReminder?: ReactNode;
   onManageHidden: () => void;
   onRecordOpened: (id: string) => void;
@@ -228,6 +228,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
   const scopedFolders = projectScope.filter((folder) => folders.includes(folder));
   const hasProjectFilter = scopedFolders.length > 0;
   const focusedFolder = scopedFolders.length === 1 ? scopedFolders[0] : "";
+  const [searchFiles, setSearchFiles] = useState(false);
   const [recentQuery, setRecentQuery] = useState("");
   const [recentSelection, setRecentSelection] = useState<string>();
   const [recentHidden, setRecentHidden] = useState<{ id: string; title: string }>();
@@ -281,6 +282,25 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
   }
   const [confirmEnd, setConfirmEnd] = useState<string>();
   const rowMenu = useRef<HTMLDivElement>(null);
+  const selectionMenu = useRef<HTMLDivElement>(null);
+  const [selectionTask, setSelectionTask] = useState<{
+    row: Session; text: string; anchor?: HistoryAnchor; x: number; y: number;
+  }>();
+  function showSelectionTask(event: MouseEvent, row: Session, selected: string, anchor?: HistoryAnchor) {
+    const text = selected.trim();
+    if (!text) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setSelectionTask({ row, text, anchor, x: event.clientX, y: event.clientY });
+  }
+  useLayoutEffect(() => {
+    const menu = selectionMenu.current;
+    if (!menu || !selectionTask) return;
+    menu.showPopover();
+    menu.style.left = `${Math.max(6, Math.min(selectionTask.x, innerWidth - menu.offsetWidth - 6))}px`;
+    menu.style.top = `${Math.max(6, Math.min(selectionTask.y, innerHeight - menu.offsetHeight - 6))}px`;
+    menu.querySelector("button")?.focus({ preventScroll: true });
+  }, [selectionTask]);
   const [context, setContext] = useState<{ terminalId: string; x: number; y: number }>();
   const [ending, setEnding] = useState<string>();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -1483,15 +1503,20 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
       ? conversationSessions.filter((row) => !row.terminalId).sort((a, b) => b.updated - a.updated).slice(0, 4)
       : [];
     const resultRows = terms.length ? matchedSessions : recent;
-    const searchLabel = inPicker ? "Search conversations" : focusedFolder ? "Find saved conversations" : "Find projects and conversations";
+    const searchLabel = searchFiles ? "Search referenced files" : inPicker ? "Search conversations" : focusedFolder ? "Find saved conversations" : "Find projects and conversations";
     return (
         <section hidden={!inPicker && !!focusedFolder && projectView !== "History"} className="dashboard-find" aria-label={inPicker ? searchLabel : undefined}
           aria-labelledby={inPicker ? undefined : "dashboard-find-title"}>
           {!inPicker && <h3 id="dashboard-find-title" tabIndex={-1}>{focusedFolder ? "Find a saved conversation" : "Find a project or conversation"}</h3>}
           {renderHistoryFeedback(inPicker ? "picker" : "search")}
+          <div role="group" aria-label="Search type" className="dashboard-picker-tabs">
+            <button type="button" aria-pressed={!searchFiles} onClick={() => { setSearchFiles(false); searchInput.current?.focus(); }}>Conversations</button>
+            <button type="button" aria-pressed={searchFiles} onClick={() => { setSearchFiles(true); searchInput.current?.focus(); }}>Files</button>
+          </div>
           <div className="dashboard-find-controls">
             <form role="search" onSubmit={(event) => {
               event.preventDefault();
+              if (searchFiles) return;
               if (matchedSessions.length) {
                 if (focusedFolder) { setPickerOpen(false); openConversationPreview(matchedSessions[0]); }
                 else onOpen(matchedSessions[0], true);
@@ -1504,7 +1529,8 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
               {!inPicker && <kbd>{isMac ? "⌘ K" : "Ctrl K"}</kbd>}
             </form>
           </div>
-          {(recent.length > 0 || (terms.length > 0 && (matchedProjects.length > 0 || matchedSessions.length > 0 || query.trim().length < 2))) &&
+          {searchFiles && query.trim().length < 2 && <p className="empty-small">Search filenames and paths mentioned in agent replies across all projects.</p>}
+          {!searchFiles && (recent.length > 0 || (terms.length > 0 && (matchedProjects.length > 0 || matchedSessions.length > 0 || query.trim().length < 2))) &&
             <div className="dashboard-find-results">
             {recent.length > 0 && <div className="recency-label">Recent conversations</div>}
             {(matchedProjects.length > 0 || matchedSessions.length > 0) && <div className="recency-label">Projects and conversation titles</div>}
@@ -1525,7 +1551,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
             ))}
           </div>}
           {open && (inPicker || ((!pickerOpen || pickerMode !== "Recent") && (!focusedFolder || projectView === "History"))) && <ConversationSearch
-            query={query} folders={scopedFolders} scope="all" detailed sessionNames={details} onOpen={onEvidence} />}
+            query={query} folders={searchFiles ? undefined : scopedFolders} scope="all" detailed files={searchFiles} sessionNames={details} onOpen={onEvidence} />}
         </section>
     );
   }
@@ -1944,6 +1970,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
                       {current && view === "Preview" && <AttentionPreview enabled={open && showingLive} id={id} kind={state === "needsInput" ? "input" : "completion"}
                         onFileReference={(file) => setFilePreview({ source: row, file })} onBrowserReference={openBrowserReference}
                         onReplyTask={setReplyTask}
+                        onSelectionTask={(event, text, anchor) => showSelectionTask(event, row, text, anchor)}
                         onQuickReplies={setQuickReplies}
                         aiQuickReplies={aiQuickReplies && connected && state === "idle" && !question &&
                           !permissions[terminalId] && !queued}
@@ -2101,6 +2128,7 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
                     </div>
                     <div className="dashboard-terminal-surface" role="region" aria-label="Agent terminal" hidden={readingHistory}>
                     {connected ? <TerminalPane id={terminalId} visible={showingTerminal}
+                      onSelectionTask={(event, text) => showSelectionTask(event, row, text)}
                       active={showingTerminal} focused={showingTerminal && !drawerVisible} redrawOnTruncatedReplay={row.provider === "Codex"} onTitle={() => {}}
                       onConversationLock={row.provider === "Codex" ? (locked) => onTerminalLock(terminalId, locked) : undefined}
                       onError={(message) => setFeedback({ message, error: true })} />
@@ -2160,6 +2188,19 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
           </>}
           </div>}
         </section>
+        {selectionTask && <div ref={selectionMenu} className="dashboard-session-popover dashboard-row-context"
+          popover="auto" aria-label="Selected text actions"
+          onToggle={(event) => {
+            if (!event.currentTarget.matches(":popover-open")) setSelectionTask(undefined);
+          }}>
+          <button type="button" onClick={() => {
+            const { row, text, anchor } = selectionTask;
+            const firstLine = text.split(/\r?\n/, 1)[0].trim();
+            const subject = firstLine.length > 80 ? firstLine.slice(0, 79).trimEnd() + "…" : firstLine;
+            setSelectionTask(undefined);
+            onCreateTask(row, subject, text === subject ? "" : text, anchor);
+          }}>Create task from selection…</button>
+        </div>}
         {contextSession && <div ref={rowMenu} className="dashboard-session-popover dashboard-row-context"
           popover="auto" aria-label="Session row actions"
           onToggle={(event) => {

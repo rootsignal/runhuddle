@@ -1,3 +1,4 @@
+import { fileMatches, fileResultLimit } from "./history-files.mjs";
 import { createReadStream } from "node:fs";
 import { fingerprint, historyMessage } from "./history.mjs";
 export { fingerprint } from "./history.mjs";
@@ -66,13 +67,14 @@ export function historyMatch(session, message, words, offset, hash) {
   };
 }
 
-export async function searchHistory(sessions, query) {
+export async function searchHistory(sessions, query, files = false) {
   const words = [...new Set(query.toLowerCase().trim().split(/\s+/))];
   const results = [];
+  const fileResults = new Map();
   const deadline = Date.now() + 12000;
   let incomplete = false;
   for (const session of sessions) {
-    if (Date.now() >= deadline || results.length >= resultLimit) {
+    if (Date.now() >= deadline || results.length >= resultLimit || fileResults.size >= fileResultLimit) {
       incomplete = true;
       break;
     }
@@ -88,6 +90,11 @@ export async function searchHistory(sessions, query) {
         }
         const message = historyMessage(agent, line);
         if (!message) continue;
+        if (files) {
+          if (message.role === "assistant") fileMatches(session, message.text, words, offset, fingerprint(line), fileResults);
+          if (fileResults.size >= fileResultLimit) break;
+          continue;
+        }
         match = historyMatch(session, message, words, offset, () => fingerprint(line));
         if (match) break;
       }
@@ -96,7 +103,7 @@ export async function searchHistory(sessions, query) {
       if (error.code !== "ENOENT") incomplete = true;
     }
   }
-  return { results, incomplete };
+  return { results: files ? [...fileResults.values()] : results, incomplete };
 }
 
 export async function readHistoryAround(session, anchor) {

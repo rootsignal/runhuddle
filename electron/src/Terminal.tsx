@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -40,6 +40,7 @@ export function TerminalPane({
   onTitle,
   onDirectory,
   onConversationLock,
+  onSelectionTask,
   redrawOnTruncatedReplay = false,
 }: {
   id: string;
@@ -51,6 +52,7 @@ export function TerminalPane({
   onTitle: (title: string) => void;
   onDirectory?: (directory: string) => void;
   redrawOnTruncatedReplay?: boolean;
+  onSelectionTask?: (event: MouseEvent, text: string) => void;
   onConversationLock?: (locked: boolean) => void;
 }) {
   const appearance = useAppearance();
@@ -334,6 +336,10 @@ export function TerminalPane({
       className="terminal-host"
       ref={host}
       aria-label="Terminal"
+      onContextMenuCapture={onSelectionTask && ((event) => {
+        const text = instance.current?.term.getSelection();
+        if (text?.trim()) onSelectionTask(event, text);
+      })}
       style={{ display: visible ? "block" : "none" }}
     />
   );

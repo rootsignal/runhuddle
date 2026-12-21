@@ -4,6 +4,7 @@ import { createQuickReplies } from "./quick-replies.mjs";
 import { readSessionContext } from "./session-context.mjs";
 import { turnCaptureStore } from "./turn-captures.mjs";
 import { githubActionsFailure, githubMcpAccount, githubPullRequest } from "./github-mcp.mjs";
+import { isSearchableFile } from "./history-files.mjs";
 import { readProjectPreview, resolveFileToReveal } from "./preview-file.mjs";
 import { defaultShortcuts, shortcutForInput, validateShortcuts } from "./shortcuts.mjs";
 import electronUpdater from "electron-updater";
@@ -681,10 +682,15 @@ else {
         if (!row) throw Error("This session is no longer available.");
         return readProjectPreview(row.cwd, file);
       });
-      handle("reveal-referenced-file", async (provider, sessionID, file) => {
+      handle("reveal-referenced-file", async (provider, sessionID, file, openDocument) => {
         const row = managed.find((session) => session.provider === provider && session.sessionID === sessionID);
         if (!row) throw Error("This session is no longer available.");
-        shell.showItemInFolder(await resolveFileToReveal(row.cwd, file));
+        const resolved = await resolveFileToReveal(row.cwd, file);
+        if (openDocument === true) {
+          if (!isSearchableFile(resolved)) throw Error("This file type can’t be opened from search.");
+          const error = await shell.openPath(resolved);
+          if (error) throw Error(error);
+        } else shell.showItemInFolder(resolved);
       });
       handle("suggest-quick-replies", (provider, sessionID, terminalId, instruction, answer) => {
         const row = liveDashboardSession(provider, sessionID, terminalId);
@@ -956,7 +962,7 @@ else {
         historyIndex.sync(sessions, false);
         return historyIndex.calendar(sessions, boundaries);
       });
-      handle("history-search", async (query, folder, scope, refresh) => {
+      handle("history-search", async (query, folder, scope, refresh, files) => {
         stopHistorySearch();
         if (typeof query !== "string" || query.trim().length < 2 || query.length > 120)
           return { results: [], incomplete: false };
@@ -971,7 +977,7 @@ else {
           (!folders.size || folders.has(row.cwd)) &&
           (scope !== "pinned" || pins.has(sessionKey(row))),
         ).sort((a, b) => b.updated - a.updated).map(historySource);
-        const indexed = historyIndex.search(sessions, query, refresh !== false);
+        const indexed = historyIndex.search(sessions, query, refresh !== false, files === true);
         if (indexed) {
           try {
             return await indexed;
@@ -979,7 +985,7 @@ else {
             if (generation !== searchGeneration) return { results: [], incomplete: false };
           }
         }
-        const search = runHistoryWorker({ sessions, query }, 18000);
+        const search = runHistoryWorker({ sessions, query, files: files === true }, 18000);
         historySearch = search.worker;
         return search.result.finally(() => {
           if (historySearch === search.worker) historySearch = undefined;

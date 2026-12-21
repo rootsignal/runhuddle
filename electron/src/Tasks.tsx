@@ -99,6 +99,7 @@ export function Tasks({ tasks, projects, sessions, capture, selectedTask, return
       <small>RunHuddle sends reminders while it’s open. Missed reminders appear when you reopen it.</small>
       <details open={editing.folder || editing.session ? true : undefined}>
         <summary>Link a project or session</summary>
+        {editing.replyAnchor && <small>Linked to the original reply.</small>}
         <label>Project<select value={editing.folder ?? ""} onChange={(event) =>
           setEditing({ ...editing, folder: event.target.value || undefined, session: undefined, replyAnchor: undefined })}>
           <option value="">No project</option>

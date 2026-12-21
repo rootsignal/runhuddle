@@ -35,7 +35,7 @@ contextBridge.exposeInMainWorld("runhuddle", {
   cancelRecap: (provider, id) => invoke("cancel-recap", provider, id),
   handoffHistory: (provider, id) => invoke("handoff-history", provider, id),
   history: (provider, id, anchor) => invoke("history", provider, id, anchor),
-  searchHistory: (query, folder, scope, refresh) => invoke("history-search", query, folder, scope, refresh),
+  searchHistory: (query, folder, scope, refresh, files) => invoke("history-search", query, folder, scope, refresh, files),
   cancelHistorySearch: () => invoke("history-search-cancel"),
   openFolder: (cwd, target) => invoke("open-folder", cwd, target),
   gitChanges: (cwd, mode, revision, compareRef) =>
@@ -59,7 +59,7 @@ contextBridge.exposeInMainWorld("runhuddle", {
   snapshot: () => invoke("snapshot"),
   reopenBrowserSession: (id) => invoke("reopen-browser-session", id),
   previewProjectFile: (provider, id, file) => invoke("preview-project-file", provider, id, file),
-  revealReferencedFile: (provider, id, file) => invoke("reveal-referenced-file", provider, id, file),
+  revealReferencedFile: (provider, id, file, openDocument) => invoke("reveal-referenced-file", provider, id, file, openDocument),
   openTerminalLink: (url) => invoke("open-terminal-link", url),
   locateCodexSession: (id) => invoke("locate-codex-session", id),
   viewedTerminal: (id) => invoke("viewed-terminal", id),
