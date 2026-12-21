@@ -30,6 +30,11 @@ export async function pasteTerminalPath(id: string, file: string, prefix = "", f
   await paste.paste(prefix + reference + " ", focus);
 }
 
+function isContextClick(event: MouseEvent) {
+  return event.button === 2 ||
+    (event.button === 0 && event.ctrlKey && navigator.platform.toLowerCase().startsWith("mac"));
+}
+
 export function TerminalPane({
   id,
   readOnly = false,
@@ -95,6 +100,7 @@ export function TerminalPane({
       ...(geometries.get(id) ?? { cols: 100, rows: 30 }),
       scrollback: 10000,
       disableStdin: readOnly,
+      macOptionClickForcesSelection: true,
       linkHandler: {
         activate: (_event, url) => {
           void window.runhuddle.openTerminalLink(url).catch(fail);
@@ -336,9 +342,21 @@ export function TerminalPane({
       className="terminal-host"
       ref={host}
       aria-label="Terminal"
-      onContextMenuCapture={onSelectionTask && ((event) => {
+      onMouseDownCapture={onSelectionTask && ((event) => {
+        if (isContextClick(event) && instance.current?.term.getSelection().trim()) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      })}
+      onMouseUpCapture={onSelectionTask && ((event) => {
         const text = instance.current?.term.getSelection();
-        if (text?.trim()) onSelectionTask(event, text);
+        if (isContextClick(event) && text?.trim()) onSelectionTask(event, text);
+      })}
+      onContextMenuCapture={onSelectionTask && ((event) => {
+        if (instance.current?.term.getSelection().trim()) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
       })}
       style={{ display: visible ? "block" : "none" }}
     />

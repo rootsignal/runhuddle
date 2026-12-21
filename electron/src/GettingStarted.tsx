@@ -8,7 +8,7 @@ const steps = [
   { id: "dashboard-today", title: "Choose your focus",
     text: "Inside Today, use Add to focus to choose up to three tasks or sessions. Reorder them as priorities change. Use Wrap up to save a checkpoint for unfinished work so you know where to resume." },
   { id: "dashboard-tasks", title: "Keep track of to-dos",
-    text: "Open Tasks and choose New task. Add details, an optional reminder, and a link to a project or session. To capture text from Preview or Agent terminal, select it and right-click to create a task. Mark tasks done as you finish, or add them to your focus. Reminders arrive while RunHuddle is open; missed ones appear when you reopen it." },
+    text: "Open Tasks and choose New task. Add details, an optional reminder, and a link to a project or session. To capture text from Preview or Agent terminal, select it and right-click to create a task. If the agent captures the mouse, hold Option on macOS or Shift on Windows and Linux while dragging. Mark tasks done as you finish, or add them to your focus. Reminders arrive while RunHuddle is open; missed ones appear when you reopen it." },
   { id: "dashboard-calendar", title: "Plan and revisit your week",
     text: "Calendar shows scheduled tasks and session activity in Month or Week view. Select a day to review its agenda, create a task, or reschedule a reminder." },
   { id: "dashboard-launch", title: "Start a session",
