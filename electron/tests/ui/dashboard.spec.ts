@@ -1935,17 +1935,24 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
       return { start: rect.left + 1, end: rect.right - 1, y: rect.top + rect.height / 2 };
     });
     const terminalSelectionModifier = process.platform === "darwin" ? "Alt" : "Shift";
-    for (const controlClick of process.platform === "darwin" ? [false, true] : [false]) {
+    const createTerminalTask = live.getByRole("button", { name: "Create task", exact: true });
+    await expect(createTerminalTask).toBeDisabled();
+    const captureGestures = process.platform === "darwin" ? ["button", "right-click", "control-click"] : ["button", "right-click"];
+    for (const gesture of captureGestures) {
       await page.keyboard.down(terminalSelectionModifier);
       await page.mouse.move(selectionBounds.start, selectionBounds.y);
       await page.mouse.down();
       await page.mouse.move(selectionBounds.end, selectionBounds.y, { steps: 8 });
       await page.mouse.up();
       await page.keyboard.up(terminalSelectionModifier);
-      if (controlClick) await page.keyboard.down("Control");
-      await page.mouse.click(selectionBounds.start + 10, selectionBounds.y, { button: controlClick ? "left" : "right" });
-      if (controlClick) await page.keyboard.up("Control");
-      await page.getByRole("button", { name: "Create task from selection…" }).click();
+      if (gesture === "button") await createTerminalTask.click();
+      else {
+        const controlClick = gesture === "control-click";
+        if (controlClick) await page.keyboard.down("Control");
+        await page.mouse.click(selectionBounds.start + 10, selectionBounds.y, { button: controlClick ? "left" : "right" });
+        if (controlClick) await page.keyboard.up("Control");
+        await page.getByRole("button", { name: "Create task from selection…" }).click();
+      }
       await expect(selectionEditor.getByRole("textbox", { name: "Subject" })).toHaveValue("Cursor-addressed Codex output");
       await expect(selectionEditor.getByRole("combobox", { name: "Session", exact: true })).toHaveValue("Codex:" + liveTerminal.sessionID);
       await expect(selectionEditor.getByText("Linked to the original reply.")).toHaveCount(0);

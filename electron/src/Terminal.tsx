@@ -46,6 +46,7 @@ export function TerminalPane({
   onDirectory,
   onConversationLock,
   onSelectionTask,
+  onSelectedTextChange,
   redrawOnTruncatedReplay = false,
 }: {
   id: string;
@@ -58,6 +59,7 @@ export function TerminalPane({
   onDirectory?: (directory: string) => void;
   redrawOnTruncatedReplay?: boolean;
   onSelectionTask?: (event: MouseEvent, text: string) => void;
+  onSelectedTextChange?: (text: string) => void;
   onConversationLock?: (locked: boolean) => void;
 }) {
   const appearance = useAppearance();
@@ -85,6 +87,8 @@ export function TerminalPane({
   titleHandler.current = onTitle;
   const directoryHandler = useRef(onDirectory);
   directoryHandler.current = onDirectory;
+  const selectionHandler = useRef(onSelectedTextChange);
+  selectionHandler.current = onSelectedTextChange;
   const lockHandler = useRef(onConversationLock);
   lockHandler.current = onConversationLock;
   const errorHandler = useRef(onError);
@@ -110,6 +114,7 @@ export function TerminalPane({
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current!);
+    const selectionSubscription = term.onSelectionChange(() => selectionHandler.current?.(term.getSelection()));
     instance.current = { term, fit };
     const peers = terminalViews.get(id) ?? new Set<Terminal>();
     peers.add(term);
@@ -308,6 +313,8 @@ export function TerminalPane({
       titleSubscription.dispose();
       directorySubscription.dispose();
       lockSubscription.dispose();
+      selectionSubscription.dispose();
+      selectionHandler.current?.("");
       off();
       peers.delete(term);
       if (!peers.size) terminalViews.delete(id);

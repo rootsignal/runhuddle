@@ -283,6 +283,14 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
   const [confirmEnd, setConfirmEnd] = useState<string>();
   const rowMenu = useRef<HTMLDivElement>(null);
   const selectionMenu = useRef<HTMLDivElement>(null);
+  const [terminalSelection, setTerminalSelection] = useState<{ terminalId: string; text: string }>();
+  function createTaskFromSelection(row: Session, selected: string, anchor?: HistoryAnchor) {
+    const text = selected.trim();
+    if (!text) return;
+    const firstLine = text.split(/\r?\n/, 1)[0].trim();
+    const subject = firstLine.length > 80 ? firstLine.slice(0, 79).trimEnd() + "…" : firstLine;
+    onCreateTask(row, subject, text === subject ? "" : text, anchor);
+  }
   const [selectionTask, setSelectionTask] = useState<{
     row: Session; text: string; anchor?: HistoryAnchor; x: number; y: number;
   }>();
@@ -2122,14 +2130,27 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
                         <Icon name={readingHistory ? "notes" : "terminal"} size={15} />
                         {readingHistory ? "Read-only transcript" : connected ? `Live input to ${row.provider}` : "Disconnected"}
                       </span>
-                      <button onClick={() => setTerminalHistory(readingHistory ? undefined : terminalId)}>
-                        <Icon name={readingHistory ? "arrow" : "history"} size={15} />
-                        {readingHistory ? "Back to agent terminal" : "Conversation history"}
-                      </button>
+                      <div className="dashboard-terminal-actions">
+                        {!readingHistory && connected && <button type="button"
+                          disabled={terminalSelection?.terminalId !== terminalId}
+                          title="Create a task from the selected terminal text"
+                          onClick={() => {
+                            if (terminalSelection?.terminalId === terminalId) createTaskFromSelection(row, terminalSelection.text);
+                          }}><Icon name="plus" size={15} /> Create task</button>}
+                        <button onClick={() => setTerminalHistory(readingHistory ? undefined : terminalId)}>
+                          <Icon name={readingHistory ? "arrow" : "history"} size={15} />
+                          {readingHistory ? "Back to agent terminal" : "Conversation history"}
+                        </button>
+                      </div>
                     </div>
                     <div className="dashboard-terminal-surface" role="region" aria-label="Agent terminal" hidden={readingHistory}>
                     {connected ? <TerminalPane id={terminalId} visible={showingTerminal}
                       onSelectionTask={(event, text) => showSelectionTask(event, row, text)}
+                      onSelectedTextChange={(selected) => {
+                        const text = selected.trim();
+                        setTerminalSelection((previous) => text && showingTerminal
+                          ? { terminalId, text } : previous?.terminalId === terminalId ? undefined : previous);
+                      }}
                       active={showingTerminal} focused={showingTerminal && !drawerVisible} redrawOnTruncatedReplay={row.provider === "Codex"} onTitle={() => {}}
                       onConversationLock={row.provider === "Codex" ? (locked) => onTerminalLock(terminalId, locked) : undefined}
                       onError={(message) => setFeedback({ message, error: true })} />
@@ -2196,10 +2217,8 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
           }}>
           <button type="button" onClick={() => {
             const { row, text, anchor } = selectionTask;
-            const firstLine = text.split(/\r?\n/, 1)[0].trim();
-            const subject = firstLine.length > 80 ? firstLine.slice(0, 79).trimEnd() + "…" : firstLine;
             setSelectionTask(undefined);
-            onCreateTask(row, subject, text === subject ? "" : text, anchor);
+            createTaskFromSelection(row, text, anchor);
           }}>Create task from selection…</button>
         </div>}
         {contextSession && <div ref={rowMenu} className="dashboard-session-popover dashboard-row-context"
