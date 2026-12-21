@@ -1921,7 +1921,7 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
         truncated: false,
       }));
     });
-    await sendScreen(900101, "\x1b[3J\x1b[2J\x1b[H\x1b[4;1HCursor-addressed Codex output");
+    await sendScreen(900101, "\x1b[3J\x1b[2J\x1b[H\x1b[?1002h\x1b[4;1HCursor-addressed Codex output");
     await expect.poll(() => terminalSlider.evaluate((element) => {
       const track = element.parentElement!;
       return element.getBoundingClientRect().height >= track.getBoundingClientRect().height - 1;
@@ -1934,16 +1934,24 @@ test("Inbox keeps unread completions across restart and opens the exact recorded
       const rect = range.getBoundingClientRect();
       return { start: rect.left + 1, end: rect.right - 1, y: rect.top + rect.height / 2 };
     });
-    await page.mouse.move(selectionBounds.start, selectionBounds.y);
-    await page.mouse.down();
-    await page.mouse.move(selectionBounds.end, selectionBounds.y, { steps: 8 });
-    await page.mouse.up();
-    await page.mouse.click(selectionBounds.start + 10, selectionBounds.y, { button: "right" });
-    await page.getByRole("button", { name: "Create task from selection…" }).click();
-    await expect(selectionEditor.getByRole("textbox", { name: "Subject" })).toHaveValue("Cursor-addressed Codex output");
-    await expect(selectionEditor.getByRole("combobox", { name: "Session", exact: true })).toHaveValue("Codex:" + liveTerminal.sessionID);
-    await expect(selectionEditor.getByText("Linked to the original reply.")).toHaveCount(0);
-    await selectionEditor.getByRole("button", { name: "Cancel", exact: true }).click();
+    const terminalSelectionModifier = process.platform === "darwin" ? "Alt" : "Shift";
+    for (const controlClick of process.platform === "darwin" ? [false, true] : [false]) {
+      await page.keyboard.down(terminalSelectionModifier);
+      await page.mouse.move(selectionBounds.start, selectionBounds.y);
+      await page.mouse.down();
+      await page.mouse.move(selectionBounds.end, selectionBounds.y, { steps: 8 });
+      await page.mouse.up();
+      await page.keyboard.up(terminalSelectionModifier);
+      if (controlClick) await page.keyboard.down("Control");
+      await page.mouse.click(selectionBounds.start + 10, selectionBounds.y, { button: controlClick ? "left" : "right" });
+      if (controlClick) await page.keyboard.up("Control");
+      await page.getByRole("button", { name: "Create task from selection…" }).click();
+      await expect(selectionEditor.getByRole("textbox", { name: "Subject" })).toHaveValue("Cursor-addressed Codex output");
+      await expect(selectionEditor.getByRole("combobox", { name: "Session", exact: true })).toHaveValue("Codex:" + liveTerminal.sessionID);
+      await expect(selectionEditor.getByText("Linked to the original reply.")).toHaveCount(0);
+      await selectionEditor.getByRole("button", { name: "Cancel", exact: true }).click();
+    }
+    await sendScreen(900102, "\x1b[?1002l");
     await terminalScreen.hover();
     await page.mouse.wheel(0, -400);
     const terminalHistory = live.getByRole("region", { name: "Conversation history" });

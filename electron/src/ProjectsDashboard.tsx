@@ -2117,7 +2117,8 @@ export function ProjectsDashboard({ keepAwakeActive, open, connectionStatus, app
                   </div>
                   {(view === "Terminal" || mountedViews[followUpID]?.Terminal) && <div className="dashboard-inline-terminal" hidden={view !== "Terminal"}>
                     <div className="dashboard-terminal-history-controls">
-                      <span className="dashboard-terminal-mode">
+                      <span className="dashboard-terminal-mode" title={readingHistory ? undefined :
+                        `If the agent captures the mouse, hold ${isMac ? "Option" : "Shift"} while dragging to select text.`}>
                         <Icon name={readingHistory ? "notes" : "terminal"} size={15} />
                         {readingHistory ? "Read-only transcript" : connected ? `Live input to ${row.provider}` : "Disconnected"}
                       </span>
